@@ -1,0 +1,285 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using ReportBox.Models;
+
+namespace ReportBox.Services;
+
+/// <summary>
+/// 报表工具自己的元数据库（SQLite）：数据源配置 + 报表定义。
+/// 和医院库完全分离，工具换地方部署只要带走 reportbox.db 就行。
+/// </summary>
+public class ReportStore
+{
+    private readonly string _conn;
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public ReportStore(IConfiguration cfg)
+    {
+        _conn = cfg.GetConnectionString("Meta") ?? "Data Source=reportbox.db";
+    }
+
+    private SqliteConnection Open()
+    {
+        var c = new SqliteConnection(_conn);
+        c.Open();
+        return c;
+    }
+
+    // ---------------- 初始化 ----------------
+
+    public void Init()
+    {
+        using var c = Open();
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS DataSources (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    Name TEXT NOT NULL,
+                    Provider TEXT NOT NULL,
+                    ConnectionString TEXT NOT NULL,
+                    IsDefault INTEGER NOT NULL DEFAULT 0,
+                    CreatedAt TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS Reports (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    Code TEXT NOT NULL UNIQUE,
+                    Name TEXT NOT NULL,
+                    Category TEXT NOT NULL DEFAULT '未分类',
+                    Description TEXT NOT NULL DEFAULT '',
+                    SourceId INTEGER NOT NULL,
+                    SqlText TEXT NOT NULL DEFAULT '',
+                    ParamJson TEXT NOT NULL DEFAULT '',
+                    IsPublished INTEGER NOT NULL DEFAULT 1,
+                    CreatedAt TEXT NOT NULL,
+                    UpdatedAt TEXT NOT NULL
+                );
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        // 首次启动：内置一个演示数据源（demo.db），保证开箱就有东西可查
+        if (!Sources().Any())
+        {
+            var demo = DemoDb.Seed();
+            AddSource(new DataSourceDef
+            {
+                Name = "演示库（内置 RIS 结构）",
+                Provider = DbProviders.Sqlite,
+                ConnectionString = "Data Source=" + demo,
+                IsDefault = true
+            });
+        }
+
+        if (!Reports().Any())
+        {
+            foreach (var t in TemplateLibrary.All().Take(4))
+            {
+                Save(new ReportDef
+                {
+                    Code = t.Code,
+                    Name = t.Name,
+                    Category = t.Category,
+                    Description = t.Description,
+                    SourceId = Sources().First().Id,
+                    SqlText = t.SqlText,
+                    ParamJson = JsonSerializer.Serialize(t.Params, Json),
+                    IsPublished = true
+                });
+            }
+        }
+    }
+
+    // ---------------- 数据源 ----------------
+
+    public List<DataSourceDef> Sources()
+    {
+        var list = new List<DataSourceDef>();
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT Id, Name, Provider, ConnectionString, IsDefault, CreatedAt FROM DataSources ORDER BY Id";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new DataSourceDef
+            {
+                Id = r.GetInt32(0),
+                Name = r.GetString(1),
+                Provider = r.GetString(2),
+                ConnectionString = r.GetString(3),
+                IsDefault = r.GetInt32(4) != 0,
+                CreatedAt = DateTime.TryParse(r.GetString(5), out var d) ? d : DateTime.Now
+            });
+        }
+        return list;
+    }
+
+    public DataSourceDef? GetSource(int id) => Sources().FirstOrDefault(s => s.Id == id);
+
+    public DataSourceDef DefaultSource() => Sources().FirstOrDefault(s => s.IsDefault) ?? Sources().First();
+
+    public int AddSource(DataSourceDef s)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO DataSources (Name, Provider, ConnectionString, IsDefault, CreatedAt)
+            VALUES (@n, @p, @cs, @d, @t);
+            SELECT last_insert_rowid();
+            """;
+        cmd.Parameters.AddWithValue("@n", s.Name);
+        cmd.Parameters.AddWithValue("@p", s.Provider);
+        cmd.Parameters.AddWithValue("@cs", s.ConnectionString);
+        cmd.Parameters.AddWithValue("@d", s.IsDefault ? 1 : 0);
+        cmd.Parameters.AddWithValue("@t", DateTime.Now.ToString("s"));
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    public void DeleteSource(int id)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "DELETE FROM DataSources WHERE Id = @id";
+        cmd.Parameters.AddWithValue("@id", id);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void SetDefaultSource(int id)
+    {
+        using var c = Open();
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = "UPDATE DataSources SET IsDefault = 0";
+            cmd.ExecuteNonQuery();
+        }
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = "UPDATE DataSources SET IsDefault = 1 WHERE Id = @id";
+            cmd.Parameters.AddWithValue("@id", id);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>测试连接：只做一次 SELECT 1，不做任何改动。</summary>
+    public (bool Ok, string Message, long Ms) TestSource(DataSourceDef s)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            using var conn = DbFactory.Create(s);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = s.Provider == DbProviders.Oracle ? "SELECT 1 FROM DUAL" : "SELECT 1";
+            cmd.CommandTimeout = 8;
+            cmd.ExecuteScalar();
+            sw.Stop();
+            return (true, $"连接成功（{DbProviders.Label(s.Provider)}，{sw.ElapsedMilliseconds} ms）", sw.ElapsedMilliseconds);
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            return (false, "连接失败：" + ex.Message, sw.ElapsedMilliseconds);
+        }
+    }
+
+    // ---------------- 报表 ----------------
+
+    public List<ReportDef> Reports()
+    {
+        var list = new List<ReportDef>();
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT Id, Code, Name, Category, Description, SourceId, SqlText, ParamJson,
+                   IsPublished, CreatedAt, UpdatedAt
+            FROM Reports ORDER BY Category, Name
+            """;
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) list.Add(Map(r));
+        return list;
+    }
+
+    public ReportDef? Get(string code) => Reports().FirstOrDefault(x => x.Code == code);
+    public ReportDef? GetById(int id) => Reports().FirstOrDefault(x => x.Id == id);
+
+    private static ReportDef Map(SqliteDataReader r) => new()
+    {
+        Id = r.GetInt32(0),
+        Code = r.GetString(1),
+        Name = r.GetString(2),
+        Category = r.GetString(3),
+        Description = r.GetString(4),
+        SourceId = r.GetInt32(5),
+        SqlText = r.GetString(6),
+        ParamJson = r.GetString(7),
+        IsPublished = r.GetInt32(8) != 0,
+        CreatedAt = DateTime.TryParse(r.GetString(9), out var c1) ? c1 : DateTime.Now,
+        UpdatedAt = DateTime.TryParse(r.GetString(10), out var c2) ? c2 : DateTime.Now
+    };
+
+    public void Save(ReportDef d)
+    {
+        var exist = Reports().FirstOrDefault(x => x.Code == d.Code && x.Id != d.Id);
+        if (exist != null) throw new BusinessException($"报表编码已存在：{d.Code}");
+
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        if (d.Id == 0)
+        {
+            cmd.CommandText = """
+                INSERT INTO Reports (Code, Name, Category, Description, SourceId, SqlText, ParamJson,
+                                     IsPublished, CreatedAt, UpdatedAt)
+                VALUES (@code, @name, @cat, @desc, @src, @sql, @pj, @pub, @c, @u)
+                """;
+            cmd.Parameters.AddWithValue("@c", DateTime.Now.ToString("s"));
+        }
+        else
+        {
+            cmd.CommandText = """
+                UPDATE Reports SET Code=@code, Name=@name, Category=@cat, Description=@desc,
+                    SourceId=@src, SqlText=@sql, ParamJson=@pj, IsPublished=@pub, UpdatedAt=@u
+                WHERE Id=@id
+                """;
+            cmd.Parameters.AddWithValue("@id", d.Id);
+        }
+        cmd.Parameters.AddWithValue("@code", d.Code);
+        cmd.Parameters.AddWithValue("@name", d.Name);
+        cmd.Parameters.AddWithValue("@cat", d.Category);
+        cmd.Parameters.AddWithValue("@desc", d.Description);
+        cmd.Parameters.AddWithValue("@src", d.SourceId);
+        cmd.Parameters.AddWithValue("@sql", d.SqlText);
+        cmd.Parameters.AddWithValue("@pj", d.ParamJson);
+        cmd.Parameters.AddWithValue("@pub", d.IsPublished ? 1 : 0);
+        cmd.Parameters.AddWithValue("@u", DateTime.Now.ToString("s"));
+        cmd.ExecuteNonQuery();
+    }
+
+    public void Delete(int id)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "DELETE FROM Reports WHERE Id=@id";
+        cmd.Parameters.AddWithValue("@id", id);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void SetPublished(int id, bool published)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "UPDATE Reports SET IsPublished=@p, UpdatedAt=@u WHERE Id=@id";
+        cmd.Parameters.AddWithValue("@p", published ? 1 : 0);
+        cmd.Parameters.AddWithValue("@u", DateTime.Now.ToString("s"));
+        cmd.Parameters.AddWithValue("@id", id);
+        cmd.ExecuteNonQuery();
+    }
+
+    public List<ReportParam> Params(ReportDef d)
+    {
+        if (string.IsNullOrWhiteSpace(d.ParamJson)) return new();
+        try { return JsonSerializer.Deserialize<List<ReportParam>>(d.ParamJson, Json) ?? new(); }
+        catch { return new(); }
+    }
+
+    public string ParamsJson(List<ReportParam> ps) => JsonSerializer.Serialize(ps, Json);
+}

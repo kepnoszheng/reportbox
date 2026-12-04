@@ -1,0 +1,52 @@
+@model List<ReportTemplate>
+@{
+    ViewData["Title"] = "模板库";
+    ViewData["Subtitle"] = "不会写 SQL 就从这里起步，导入后改表名即可";
+    var existing = (HashSet<string>)ViewBag.Existing;
+}
+
+<div class="stack">
+    <div class="card">
+        <div class="card-body">
+            <div class="muted" style="line-height:1.8">
+                模板是「骨架 + 说明」：SQL 按最常见的 RIS 结构写的，默认能在内置演示库直接跑通。
+                到现场把表名、字段名改成自己医院的，再点保存就成一张新报表。
+                换库时注意 SQL 方言（例如 Oracle 的日期函数与 SQLite 不同）。
+            </div>
+        </div>
+    </div>
+
+    <div class="grid grid-3">
+        @foreach (var t in Model)
+        {
+            <div class="rc-card">
+                <div class="rc-head">
+                    <div class="rc-name">@t.Name</div>
+                    <span class="tag tag-blue">@t.Category</span>
+                </div>
+                <div class="rc-desc">@t.Description</div>
+                <div class="rc-meta">
+                    <span class="muted">参数：@(t.Params.Any() ? string.Join("、", t.Params.Select(p => p.Label)) : "无")</span>
+                </div>
+                <div class="rc-foot">
+                    <form method="post" asp-action="Import" class="inline">
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="code" value="@t.Code" />
+                        <button type="submit" class="btn btn-primary btn-sm">导入并编辑</button>
+                    </form>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="toggleSql('@t.Code')">看 SQL</button>
+                </div>
+                <pre id="sql-@t.Code" class="tpl-sql" style="display:none">@t.SqlText</pre>
+            </div>
+        }
+    </div>
+</div>
+
+@section Scripts {
+<script>
+    function toggleSql(code) {
+        var el = document.getElementById('sql-' + code);
+        el.style.display = el.style.display === 'none' ? 'block' : 'none';
+    }
+</script>
+}

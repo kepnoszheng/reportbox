@@ -1,0 +1,10 @@
+bin/
+obj/
+*.db
+*.db-shm
+*.db-wal
+run.log
+run.err.log
+publish/
+.vs/
+*.user
