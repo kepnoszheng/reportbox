@@ -25,6 +25,18 @@ public class ReportStore
         return c;
     }
 
+    /// <summary>老库平滑升级：缺列就补上，不动已有数据。</summary>
+    private static void EnsureColumn(SqliteConnection c, string table, string column, string ddl)
+    {
+        using var check = c.CreateCommand();
+        check.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name='{column}'";
+        if (Convert.ToInt32(check.ExecuteScalar()) > 0) return;
+
+        using var alter = c.CreateCommand();
+        alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {ddl}";
+        alter.ExecuteNonQuery();
+    }
+
     // ---------------- 初始化 ----------------
 
     public void Init()
@@ -48,6 +60,7 @@ public class ReportStore
                     Category TEXT NOT NULL DEFAULT '未分类',
                     Description TEXT NOT NULL DEFAULT '',
                     SourceId INTEGER NOT NULL,
+                    ProfileId INTEGER NOT NULL DEFAULT 0,
                     SqlText TEXT NOT NULL DEFAULT '',
                     ParamJson TEXT NOT NULL DEFAULT '',
                     IsPublished INTEGER NOT NULL DEFAULT 1,
@@ -57,6 +70,9 @@ public class ReportStore
                 """;
             cmd.ExecuteNonQuery();
         }
+
+        // 老库升级：早期版本没有 ProfileId（映射配置）这一列
+        EnsureColumn(c, "Reports", "ProfileId", "INTEGER NOT NULL DEFAULT 0");
 
         // 首次启动：内置一个演示数据源（demo.db），保证开箱就有东西可查
         if (!Sources().Any())
@@ -69,24 +85,6 @@ public class ReportStore
                 ConnectionString = "Data Source=" + demo,
                 IsDefault = true
             });
-        }
-
-        if (!Reports().Any())
-        {
-            foreach (var t in TemplateLibrary.All().Take(4))
-            {
-                Save(new ReportDef
-                {
-                    Code = t.Code,
-                    Name = t.Name,
-                    Category = t.Category,
-                    Description = t.Description,
-                    SourceId = Sources().First().Id,
-                    SqlText = t.SqlText,
-                    ParamJson = JsonSerializer.Serialize(t.Params, Json),
-                    IsPublished = true
-                });
-            }
         }
     }
 
@@ -190,7 +188,7 @@ public class ReportStore
         using var c = Open();
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
-            SELECT Id, Code, Name, Category, Description, SourceId, SqlText, ParamJson,
+            SELECT Id, Code, Name, Category, Description, SourceId, ProfileId, SqlText, ParamJson,
                    IsPublished, CreatedAt, UpdatedAt
             FROM Reports ORDER BY Category, Name
             """;
@@ -210,11 +208,12 @@ public class ReportStore
         Category = r.GetString(3),
         Description = r.GetString(4),
         SourceId = r.GetInt32(5),
-        SqlText = r.GetString(6),
-        ParamJson = r.GetString(7),
-        IsPublished = r.GetInt32(8) != 0,
-        CreatedAt = DateTime.TryParse(r.GetString(9), out var c1) ? c1 : DateTime.Now,
-        UpdatedAt = DateTime.TryParse(r.GetString(10), out var c2) ? c2 : DateTime.Now
+        ProfileId = r.GetInt32(6),
+        SqlText = r.GetString(7),
+        ParamJson = r.GetString(8),
+        IsPublished = r.GetInt32(9) != 0,
+        CreatedAt = DateTime.TryParse(r.GetString(10), out var c1) ? c1 : DateTime.Now,
+        UpdatedAt = DateTime.TryParse(r.GetString(11), out var c2) ? c2 : DateTime.Now
     };
 
     public void Save(ReportDef d)
@@ -227,9 +226,9 @@ public class ReportStore
         if (d.Id == 0)
         {
             cmd.CommandText = """
-                INSERT INTO Reports (Code, Name, Category, Description, SourceId, SqlText, ParamJson,
+                INSERT INTO Reports (Code, Name, Category, Description, SourceId, ProfileId, SqlText, ParamJson,
                                      IsPublished, CreatedAt, UpdatedAt)
-                VALUES (@code, @name, @cat, @desc, @src, @sql, @pj, @pub, @c, @u)
+                VALUES (@code, @name, @cat, @desc, @src, @pid, @sql, @pj, @pub, @c, @u)
                 """;
             cmd.Parameters.AddWithValue("@c", DateTime.Now.ToString("s"));
         }
@@ -237,7 +236,7 @@ public class ReportStore
         {
             cmd.CommandText = """
                 UPDATE Reports SET Code=@code, Name=@name, Category=@cat, Description=@desc,
-                    SourceId=@src, SqlText=@sql, ParamJson=@pj, IsPublished=@pub, UpdatedAt=@u
+                    SourceId=@src, ProfileId=@pid, SqlText=@sql, ParamJson=@pj, IsPublished=@pub, UpdatedAt=@u
                 WHERE Id=@id
                 """;
             cmd.Parameters.AddWithValue("@id", d.Id);
@@ -247,6 +246,7 @@ public class ReportStore
         cmd.Parameters.AddWithValue("@cat", d.Category);
         cmd.Parameters.AddWithValue("@desc", d.Description);
         cmd.Parameters.AddWithValue("@src", d.SourceId);
+        cmd.Parameters.AddWithValue("@pid", d.ProfileId);
         cmd.Parameters.AddWithValue("@sql", d.SqlText);
         cmd.Parameters.AddWithValue("@pj", d.ParamJson);
         cmd.Parameters.AddWithValue("@pub", d.IsPublished ? 1 : 0);

@@ -14,6 +14,7 @@ builder.Services.AddControllersWithViews(o =>
 
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton<ReportStore>();
+builder.Services.AddSingleton<MappingStore>();
 builder.Services.AddSingleton<ReportExecutor>();
 builder.Services.AddSingleton<SchemaReader>();
 
@@ -44,6 +45,11 @@ app.UseAuthorization();
 app.MapControllerRoute(name: "default", pattern: "{controller=Home}/{action=Index}/{id?}");
 
 // 建元数据表 + 内置演示库 + 初始模板
-app.Services.GetRequiredService<ReportStore>().Init();
+var store = app.Services.GetRequiredService<ReportStore>();
+var mappings = app.Services.GetRequiredService<MappingStore>();
+var schema = app.Services.GetRequiredService<SchemaReader>();
+store.Init();
+mappings.Init();
+DemoSeed.Ensure(store, mappings, schema);
 
 app.Run();

@@ -12,6 +12,7 @@ namespace ReportBox.Controllers;
 public class DesignController : Controller
 {
     private readonly ReportStore _store;
+    private readonly MappingStore _mappings;
     private readonly ReportExecutor _exec;
     private readonly SchemaReader _schema;
 
@@ -30,9 +31,10 @@ public class DesignController : Controller
         ORDER BY 报告数 DESC
         """;
 
-    public DesignController(ReportStore store, ReportExecutor exec, SchemaReader schema)
+    public DesignController(ReportStore store, MappingStore mappings, ReportExecutor exec, SchemaReader schema)
     {
         _store = store;
+        _mappings = mappings;
         _exec = exec;
         _schema = schema;
     }
@@ -42,6 +44,8 @@ public class DesignController : Controller
         var def = id > 0 ? _store.GetById(id) : null;
         ViewBag.Def = def;
         ViewBag.Sources = _store.Sources();
+        ViewBag.Profiles = _mappings.All();
+        ViewBag.ProfileId = def?.ProfileId ?? _mappings.All().FirstOrDefault()?.Id ?? 0;
         ViewBag.DefaultSourceId = def?.SourceId ?? _store.DefaultSource().Id;
         ViewBag.Name = def?.Name ?? "";
         ViewBag.Code = def?.Code ?? "";
@@ -58,6 +62,7 @@ public class DesignController : Controller
     public class PreviewReq
     {
         public int SourceId { get; set; }
+        public int ProfileId { get; set; }
         public string? Sql { get; set; }
         public string? ParamJson { get; set; }
         public Dictionary<string, string?>? Params { get; set; }
@@ -77,13 +82,16 @@ public class DesignController : Controller
 
         try
         {
-            var r = _exec.Execute(src, req.Sql, req.Params ?? new(), defs);
+            var profile = req.ProfileId > 0 ? _mappings.Get(req.ProfileId) : null;
+            var sql = SemanticCompiler.CompileOrThrow(req.Sql, profile);
+            var r = _exec.Execute(src, sql, req.Params ?? new(), defs);
             return Json(new
             {
                 ok = true,
                 columns = r.Columns,
                 rows = r.Rows,
                 sql = r.Sql,
+                compiled = sql != req.Sql,
                 truncated = r.Truncated,
                 elapsed = r.ElapsedMs,
                 paramsUsed = r.ParamsUsed
@@ -131,21 +139,40 @@ public class DesignController : Controller
     [HttpPost]
     [ValidateAntiForgeryToken]
     public IActionResult Save(int id, string code, string name, string category, string description,
-        int sourceId, string sqlText, string paramJson, bool isPublished)
+        int sourceId, int profileId, string sqlText, string paramJson, bool isPublished)
     {
         if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(name))
         {
             TempData["Error"] = "报表编码与名称不能为空";
             return RedirectToAction(nameof(Index), new { id });
         }
-        try
+
+        // 语义模板里有 {} 占位符，它本身不是合法 SQL，要编译后才能校验。
+        // 编译不出来（字段没映射）时不阻止保存 —— 实施经常要先存草稿再去配映射。
+        var toValidate = sqlText ?? "";
+        if (SemanticCompiler.HasTokens(toValidate))
         {
-            SqlSafety.Validate(sqlText);
+            var profile = profileId > 0 ? _mappings.Get(profileId) : null;
+            var missing = new List<string>();
+            var compiled = SemanticCompiler.Compile(toValidate, profile, missing);
+            if (missing.Count == 0)
+            {
+                try { SqlSafety.Validate(compiled); }
+                catch (BusinessException ex)
+                {
+                    TempData["Error"] = "保存失败：" + ex.Message;
+                    return RedirectToAction(nameof(Index), new { id });
+                }
+            }
         }
-        catch (BusinessException ex)
+        else
         {
-            TempData["Error"] = "保存失败：" + ex.Message;
-            return RedirectToAction(nameof(Index), new { id });
+            try { SqlSafety.Validate(toValidate); }
+            catch (BusinessException ex)
+            {
+                TempData["Error"] = "保存失败：" + ex.Message;
+                return RedirectToAction(nameof(Index), new { id });
+            }
         }
 
         try
@@ -158,6 +185,7 @@ public class DesignController : Controller
                 Category = string.IsNullOrWhiteSpace(category) ? "未分类" : category.Trim(),
                 Description = description ?? "",
                 SourceId = sourceId,
+                ProfileId = profileId,
                 SqlText = sqlText ?? "",
                 ParamJson = paramJson ?? "[]",
                 IsPublished = isPublished

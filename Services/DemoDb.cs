@@ -80,6 +80,9 @@ public static class DemoDb
         var surnames = new[] { "张", "王", "李", "赵", "陈", "刘", "杨", "黄", "周", "吴" };
         var givens = new[] { "伟", "芳", "娜", "敏", "静", "强", "磊", "洋", "勇", "艳" };
 
+        // 报告时间必须挂在对应检查上，否则「出报告时长」这种指标算出来是乱的
+        var examTimes = new Dictionary<int, DateTime>();
+
         using (var cmd = c.CreateCommand())
         {
             cmd.Transaction = tx;
@@ -103,6 +106,7 @@ public static class DemoDb
                 ps[6].Value = rand.Next(1, depts.Length + 1);
                 ps[7].Value = rand.Next(100) < 15 ? 1 : 0;
                 ps[8].Value = examTime.ToString("yyyy-MM-dd HH:mm:ss");
+                examTimes[i] = examTime;
                 cmd.ExecuteNonQuery();
             }
         }
@@ -122,7 +126,7 @@ public static class DemoDb
             {
                 if (rand.Next(100) < 6) continue;   // 少量检查还没出报告
 
-                var examTime = today.AddDays(-rand.Next(0, 90)).AddHours(8 + rand.Next(0, 10));
+                var examTime = examTimes[i];
                 var submit = examTime.AddMinutes(rand.Next(20, 260));
                 ps[0].Value = i;
                 ps[1].Value = i;

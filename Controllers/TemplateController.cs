@@ -7,18 +7,25 @@ namespace ReportBox.Controllers;
 public class TemplateController : Controller
 {
     private readonly ReportStore _store;
-    public TemplateController(ReportStore store) => _store = store;
+    private readonly MappingStore _mappings;
+    public TemplateController(ReportStore store, MappingStore mappings)
+    {
+        _store = store;
+        _mappings = mappings;
+    }
 
     public IActionResult Index()
     {
         ViewBag.Existing = _store.Reports().Select(r => r.Code).ToHashSet();
+        ViewBag.Profiles = _mappings.All();
+        ViewBag.ProfileId = _mappings.All().FirstOrDefault()?.Id ?? 0;
         return View(TemplateLibrary.All());
     }
 
     /// <summary>把模板复制成一张新报表，然后跳到设计器改表名。</summary>
     [HttpPost]
     [ValidateAntiForgeryToken]
-    public IActionResult Import(string code)
+    public IActionResult Import(string code, int profileId = 0)
     {
         var tpl = TemplateLibrary.All().FirstOrDefault(t => t.Code == code);
         if (tpl == null)
@@ -26,6 +33,8 @@ public class TemplateController : Controller
             TempData["Error"] = "模板不存在";
             return RedirectToAction(nameof(Index));
         }
+
+        if (profileId == 0) profileId = _mappings.All().FirstOrDefault()?.Id ?? 0;
 
         var baseCode = tpl.Code.Replace("tpl-", "");
         var code2 = baseCode;
@@ -39,6 +48,7 @@ public class TemplateController : Controller
             Category = tpl.Category,
             Description = tpl.Description,
             SourceId = _store.DefaultSource().Id,
+            ProfileId = profileId,
             SqlText = tpl.SqlText,
             ParamJson = _store.ParamsJson(tpl.Params),
             IsPublished = false

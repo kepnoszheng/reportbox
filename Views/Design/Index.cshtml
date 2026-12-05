@@ -1,6 +1,8 @@
 @{
     var def = ViewBag.Def as ReportDef;
     var sources = (List<DataSourceDef>)ViewBag.Sources;
+    var profiles = ViewBag.Profiles as List<MappingProfile> ?? new List<MappingProfile>();
+    int profileId = (int)(ViewBag.ProfileId ?? 0);
     var defaultSourceId = (int)ViewBag.DefaultSourceId;
     var title = def == null ? "新建报表" : "编辑报表";
 
@@ -18,10 +20,17 @@
                 <div class="muted">数据源：<strong id="srcLabel">@(sources.FirstOrDefault(s => s.Id == defaultSourceId)?.Name)</strong></div>
             </div>
             <div class="toolbar-actions">
-                <select id="sourceSelect" class="input" style="width:220px">
+                <select id="sourceSelect" class="input" style="width:200px">
                     @foreach (var s in sources)
                     {
                         <option value="@s.Id" selected="@(s.Id == defaultSourceId)">@s.Name（@DbProviders.Label(s.Provider)）</option>
+                    }
+                </select>
+                <select id="profileSelect" class="input" style="width:210px" title="模板里的 {report.xxx} 按这份映射翻译成真实表字段">
+                    <option value="0">不用映射（原生 SQL）</option>
+                    @foreach (var p in profiles)
+                    {
+                        <option value="@p.Id" selected="@(p.Id == profileId)">映射：@p.Name</option>
                     }
                 </select>
                 <button type="button" class="btn btn-primary" onclick="preview()">试运行 (Ctrl+Enter)</button>
@@ -111,6 +120,7 @@
     <input type="hidden" name="category" id="fCategory" />
     <input type="hidden" name="description" id="fDescription" />
     <input type="hidden" name="sourceId" id="fSourceId" />
+    <input type="hidden" name="profileId" id="fProfileId" />
     <input type="hidden" name="sqlText" id="fSql" />
     <input type="hidden" name="paramJson" id="fParams" />
     <input type="hidden" name="isPublished" id="fPublished" />
@@ -232,6 +242,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 sourceId: parseInt(document.getElementById('sourceSelect').value),
+                profileId: parseInt(document.getElementById('profileSelect').value || '0'),
                 sql: sql, paramJson: JSON.stringify(paramArray()), params: paramValues()
             })
         })
@@ -253,7 +264,8 @@
             });
             h += '</tbody></table></div>';
             box.innerHTML = h;
-            meta.textContent = '共 ' + d.rows.length + ' 行 · ' + d.elapsed + ' ms' + (d.truncated ? '（已截断）' : '');
+            meta.textContent = '共 ' + d.rows.length + ' 行 · ' + d.elapsed + ' ms'
+                + (d.truncated ? '（已截断）' : '') + (d.compiled ? ' · 已按映射编译' : '');
             document.getElementById('sqlDetail').style.display = 'block';
             var pv = '';
             Object.keys(d.paramsUsed || {}).forEach(function (k) { pv += AT + k + ' = ' + d.paramsUsed[k] + '\n'; });
@@ -385,6 +397,7 @@
         document.getElementById('fCategory').value = document.getElementById('sCategory').value.trim() || '未分类';
         document.getElementById('fDescription').value = document.getElementById('sDesc').value.trim();
         document.getElementById('fSourceId').value = document.getElementById('sourceSelect').value;
+        document.getElementById('fProfileId').value = document.getElementById('profileSelect').value || '0';
         document.getElementById('fSql').value = document.getElementById('sqlEditor').value;
         document.getElementById('fParams').value = JSON.stringify(paramArray());
         document.getElementById('fPublished').value = document.getElementById('sPublished').checked ? 'true' : 'false';

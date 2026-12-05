@@ -1,17 +1,33 @@
 @model List<ReportTemplate>
 @{
     ViewData["Title"] = "模板库";
-    ViewData["Subtitle"] = "不会写 SQL 就从这里起步，导入后改表名即可";
+    ViewData["Subtitle"] = "模板只用标准字段，配好映射就能直接跑，不用改 SQL";
     var existing = (HashSet<string>)ViewBag.Existing;
+    var profiles = ViewBag.Profiles as List<MappingProfile> ?? new List<MappingProfile>();
+    int profileId = (int)(ViewBag.ProfileId ?? 0);
 }
 
 <div class="stack">
     <div class="card">
         <div class="card-body">
             <div class="muted" style="line-height:1.8">
-                模板是「骨架 + 说明」：SQL 按最常见的 RIS 结构写的，默认能在内置演示库直接跑通。
-                到现场把表名、字段名改成自己医院的，再点保存就成一张新报表。
-                换库时注意 SQL 方言（例如 Oracle 的日期函数与 SQLite 不同）。
+                这里的模板不写任何厂商的表名和字段名，只写标准字段（比如「报告医生」「阳性标记」）。
+                把 SQL 里各家不同的写法（阳性是怎么存的、时长怎么算、月份怎么截）都放进了<b>映射配置</b>。
+                所以到现场只要选对映射，模板<b>一行 SQL 都不用改</b>。
+            </div>
+            <div class="row" style="margin-top:14px;align-items:flex-end;gap:10px;flex-wrap:wrap">
+                <div class="field" style="min-width:260px">
+                    <label>导入时使用的映射配置</label>
+                    <select id="profileSel">
+                        @foreach (var p in profiles)
+                        {
+                            <option value="@p.Id" selected="@(p.Id == profileId)">@p.Name · 已映射 @p.Progress().Mapped/@p.Progress().Total 字段</option>
+                        }
+                    </select>
+                </div>
+                <div class="muted" style="padding-bottom:8px">
+                    没有合适的？去 <a asp-controller="Mapping" asp-action="Index">映射配置</a> 新建一份。
+                </div>
             </div>
         </div>
     </div>
@@ -26,12 +42,13 @@
                 </div>
                 <div class="rc-desc">@t.Description</div>
                 <div class="rc-meta">
-                    <span class="muted">参数：@(t.Params.Any() ? string.Join("、", t.Params.Select(p => p.Label)) : "无")</span>
+                    <span class="muted">需要字段：@string.Join("、", SemanticCompiler.Required(t.SqlText))</span>
                 </div>
                 <div class="rc-foot">
-                    <form method="post" asp-action="Import" class="inline">
+                    <form method="post" asp-action="Import" class="inline import-form">
                         @Html.AntiForgeryToken()
                         <input type="hidden" name="code" value="@t.Code" />
+                        <input type="hidden" name="profileId" value="@profileId" />
                         <button type="submit" class="btn btn-primary btn-sm">导入并编辑</button>
                     </form>
                     <button type="button" class="btn btn-ghost btn-sm" onclick="toggleSql('@t.Code')">看 SQL</button>
@@ -48,5 +65,9 @@
         var el = document.getElementById('sql-' + code);
         el.style.display = el.style.display === 'none' ? 'block' : 'none';
     }
+    document.getElementById('profileSel').addEventListener('change', function () {
+        var v = this.value;
+        document.querySelectorAll('.import-form input[name="profileId"]').forEach(function (i) { i.value = v; });
+    });
 </script>
 }

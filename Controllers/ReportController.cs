@@ -9,11 +9,13 @@ namespace ReportBox.Controllers;
 public class ReportController : Controller
 {
     private readonly ReportStore _store;
+    private readonly MappingStore _mappings;
     private readonly ReportExecutor _exec;
 
-    public ReportController(ReportStore store, ReportExecutor exec)
+    public ReportController(ReportStore store, MappingStore mappings, ReportExecutor exec)
     {
         _store = store;
+        _mappings = mappings;
         _exec = exec;
     }
 
@@ -53,7 +55,13 @@ public class ReportController : Controller
 
         if (raw.Count > 0)
         {
-            try { ViewBag.Result = _exec.Execute(src, def.SqlText, raw, _store.Params(def)); }
+            try
+            {
+                var profile = def.ProfileId > 0 ? _mappings.Get(def.ProfileId) : null;
+                var sql = SemanticCompiler.CompileOrThrow(def.SqlText, profile);
+                ViewBag.CompiledSql = sql;
+                ViewBag.Result = _exec.Execute(src, sql, raw, _store.Params(def));
+            }
             catch (BusinessException ex) { ViewBag.Error = ex.Message; }
         }
         return View();
@@ -70,7 +78,9 @@ public class ReportController : Controller
 
         try
         {
-            var r = _exec.Execute(src, def.SqlText, raw, _store.Params(def));
+            var profile = def.ProfileId > 0 ? _mappings.Get(def.ProfileId) : null;
+            var sql = SemanticCompiler.CompileOrThrow(def.SqlText, profile);
+            var r = _exec.Execute(src, sql, raw, _store.Params(def));
             var bytes = Encoding.UTF8.GetPreamble()
                 .Concat(Encoding.UTF8.GetBytes(_exec.ToCsv(r))).ToArray();
             return File(bytes, "text/csv", $"{def.Name}_{DateTime.Now:yyyyMMddHHmm}.csv");

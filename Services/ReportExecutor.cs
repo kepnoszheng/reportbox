@@ -39,7 +39,17 @@ public class ReportExecutor
                 object? val = string.IsNullOrWhiteSpace(v) ? DBNull.Value : v;
                 if (byName.TryGetValue(name, out var def) && def.Type == "date"
                     && val is string ds && DateTime.TryParse(ds, out var dt))
-                    val = dt.ToString("yyyy-MM-dd");
+                {
+                    // 结束日期要包含当天：SQLite 里存的是文本，用 23:59:59 截断；其他库直接绑 DateTime，
+                    // 避免 Oracle 把字符串按 NLS_DATE_FORMAT 隐式转换导致"少一天"。
+                    var endOfDay = name.StartsWith("to", StringComparison.OrdinalIgnoreCase)
+                                   || name.StartsWith("end", StringComparison.OrdinalIgnoreCase)
+                                   || name.StartsWith("until", StringComparison.OrdinalIgnoreCase);
+                    if (src.Provider == DbProviders.Sqlite)
+                        val = endOfDay ? dt.ToString("yyyy-MM-dd") + " 23:59:59" : dt.ToString("yyyy-MM-dd");
+                    else
+                        val = endOfDay ? dt.Date.AddDays(1).AddSeconds(-1) : dt.Date;
+                }
 
                 DbFactory.CreateParameter(cmd, name, val, src.Provider);
                 result.ParamsUsed[name] = string.IsNullOrWhiteSpace(v) ? "NULL" : v!;

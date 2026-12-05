@@ -73,6 +73,10 @@ public class ReportDef
     public string Category { get; set; } = "未分类";
     public string Description { get; set; } = "";
     public int SourceId { get; set; }
+
+    /// <summary>绑定的映射配置；0 表示直接用原生 SQL，不做语义编译。</summary>
+    public int ProfileId { get; set; }
+
     public string SqlText { get; set; } = "";
     public string ParamJson { get; set; } = "";
     public bool IsPublished { get; set; } = true;
