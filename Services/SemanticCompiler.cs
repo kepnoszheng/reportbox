@@ -66,6 +66,10 @@ public static class SemanticCompiler
                 {
                     var label = LogicalModel.Field(entity, f)?.Label ?? (entity + "." + f);
                     if (!missing.Contains(label)) missing.Add(label);
+
+                    // 缺这一列不能让整张报表挂掉：占个空列，报表照出，这列留空。
+                    // 比如医院库没有"修改次数"，医生要的报告工作量照样能看。
+                    cols.Add($"CAST(NULL AS DECIMAL(18,2)) AS f_{f}");
                     continue;
                 }
                 cols.Add($"{expr} AS f_{f}");

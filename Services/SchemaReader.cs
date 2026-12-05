@@ -61,6 +61,27 @@ public class SchemaReader
         return list;
     }
 
+    /// <summary>
+    /// 表里到底有没有数据。医院库里同一套表常有 EIS_/PIS_/RPT_ 多个前缀的副本，
+    /// 真正在用的是有数据那张，空壳表全是一模一样的结构 —— 只靠表名分不开。
+    /// ROWNUM/TOP 1 探测，大表上也是常数代价。
+    /// </summary>
+    public bool HasAnyRow(DataSourceDef src, string qualifiedTable)
+    {
+        var sql = src.Provider switch
+        {
+            DbProviders.Oracle => $"SELECT COUNT(*) FROM (SELECT 1 FROM {qualifiedTable} WHERE ROWNUM <= 1)",
+            DbProviders.SqlServer => $"SELECT COUNT(*) FROM (SELECT TOP 1 1 AS x FROM {qualifiedTable}) z",
+            _ => $"SELECT COUNT(*) FROM (SELECT 1 FROM {qualifiedTable} LIMIT 1) z"
+        };
+        using var conn = DbFactory.Create(src);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.CommandTimeout = 10;
+        return Convert.ToInt32(cmd.ExecuteScalar() ?? 0) > 0;
+    }
+
     public List<string> Columns(DataSourceDef src, string table)
     {
         var sql = src.Provider switch

@@ -146,6 +146,20 @@ public static class ProfileGuesser
             return v;
         }
 
+        var rowCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        bool HasRows(SchemaReader.TableInfo t)
+        {
+            var key = t.Schema + "." + t.Name;
+            if (!rowCache.TryGetValue(key, out var v))
+            {
+                // 探不到就当有数据，宁可不动分数，也不要因为权限问题把真表判成空壳
+                try { v = reader.HasAnyRow(src, string.IsNullOrWhiteSpace(t.Schema) ? t.Name : t.Schema + "." + t.Name); }
+                catch { v = true; }
+                rowCache[key] = v;
+            }
+            return v;
+        }
+
         var profile = new MappingProfile
         {
             Code = code,
@@ -157,7 +171,7 @@ public static class ProfileGuesser
         int aliasSeq = 0;
         foreach (var def in LogicalModel.Entities)
         {
-            var table = PickTable(tables, def);
+            var table = PickTable(tables, def, Cols, HasRows);
             if (table == null) continue;
 
             var cols = Cols(table);
@@ -235,7 +249,8 @@ public static class ProfileGuesser
         var repCols = Cols(new SchemaReader.TableInfo(rep.Schema, rep.Table));
 
         var examId = FindCol(examCols, "ID", "EXAM_ID", "EXAMID", "STUDY_ID");
-        var repFk = FindCol(repCols, "EXAM_ID", "EXAMID", "STUDY_ID", "EXAM_NO", "ACCESSION_NUMBER", "ACCESSION_NO");
+        var repFk = FindCol(repCols, "EXAM_ID", "EXAMID", "STUDY_ID", "EXAM_NO", "ACCESSION_NUMBER", "ACCESSION_NO",
+            "IEXAM_IID", "EXAM_IID", "IEXAMID", "IEXAMIID");
         if (examId == null || repFk == null) return;
 
         var qExam = exam.QualifiedTable;
@@ -255,7 +270,7 @@ public static class ProfileGuesser
             if (!rep.Fields.ContainsKey(field)) rep.Fields[field] = expr;
         }
 
-        var modCol = FindCol(examCols, "MODALITY", "MODALITY_NAME", "DEVICE_TYPE", "EXAM_TYPE", "EXAM_ITEM");
+        var modCol = BestCol(examCols, LogicalModel.Field("exam", "modality")!);
         if (modCol != null)
             Fill("modality", $"(SELECT MAX(lk.{modCol}) FROM {qExam} lk WHERE lk.{examId} = {{{{t}}}}.{repFk})");
 
@@ -263,16 +278,16 @@ public static class ProfileGuesser
         if (emgCol != null)
             Fill("emergency_flag", $"(SELECT MAX({Dialects.FlagFrom("lk." + emgCol, "emergency")}) FROM {qExam} lk WHERE lk.{examId} = {{{{t}}}}.{repFk})");
 
-        var etCol = FindCol(examCols, "EXAM_TIME", "STUDY_TIME", "CHECK_TIME", "EXAM_DATE");
+        var etCol = BestCol(examCols, LogicalModel.Field("exam", "exam_time")!);
         if (etCol != null)
             Fill("exam_time", $"(SELECT MAX(lk.{etCol}) FROM {qExam} lk WHERE lk.{examId} = {{{{t}}}}.{repFk})");
 
-        var pnCol = FindCol(examCols, "PATIENT_NAME", "PNAME");
+        var pnCol = BestCol(examCols, LogicalModel.Field("exam", "patient_name")!);
         if (pnCol != null)
             Fill("patient_name", $"(SELECT MAX(lk.{pnCol}) FROM {qExam} lk WHERE lk.{examId} = {{{{t}}}}.{repFk})");
 
         // 报告侧存的往往只是检查主键（EXAM_ID），报表要的是检查号（EXAM_NO），这里换成子查询取真号
-        var examNoCol = FindCol(examCols, "EXAM_NO", "ACCESSION_NUMBER", "ACCESSION_NO", "CHECK_NO");
+        var examNoCol = BestCol(examCols, LogicalModel.Field("exam", "exam_no")!);
         if (examNoCol != null)
             rep.Fields["exam_no"] =
                 $"(SELECT MAX(lk.{examNoCol}) FROM {qExam} lk WHERE lk.{examId} = {{{{t}}}}.{repFk})";
@@ -306,10 +321,10 @@ public static class ProfileGuesser
         }
     }
 
-    private static SchemaReader.TableInfo? PickTable(List<SchemaReader.TableInfo> tables, LogicalEntityDef def)
+    private static SchemaReader.TableInfo? PickTable(List<SchemaReader.TableInfo> tables, LogicalEntityDef def,
+        Func<SchemaReader.TableInfo, List<string>> Cols, Func<SchemaReader.TableInfo, bool> HasRows)
     {
-        SchemaReader.TableInfo? best = null;
-        int bestScore = 0;
+        var cands = new List<(SchemaReader.TableInfo T, int Score)>();
         foreach (var t in tables)
         {
             var n = U(t.Name);
@@ -322,9 +337,34 @@ public static class ProfileGuesser
             }
             if (def.Key == "exam" && (n.Contains("REPORT") || n.Contains("DIAG"))) score -= 60;
             if (def.Key == "report" && n.Contains("EXAM") && !n.Contains("REPORT")) score -= 30;
-            if (score > bestScore) { bestScore = score; best = t; }
+            if (score >= 60) cands.Add((t, score));
         }
-        return bestScore >= 60 ? best : null;
+        if (cands.Count == 0) return null;
+
+        // 只看表名会被撞名表带偏：医院库里 ICNRIS_EXAM / ICNRIS_EIS_EXAM / ICNRIS_EXAM_BG
+        // 结构几乎一样，真正的主表是"能对上最多标准字段、而且里面有数据"的那张。
+        var scored = new List<(SchemaReader.TableInfo T, int Score)>();
+        foreach (var (t, nameScore) in cands)
+        {
+            var cols = Cols(t);
+            if (cols.Count == 0) continue;
+            int hits = 0;
+            foreach (var f in def.Fields)
+            {
+                if (f.Derived) continue;
+                if (BestCol(cols, f) != null) hits++;
+            }
+            scored.Add((t, nameScore + hits * 15));
+        }
+        if (scored.Count == 0) return cands[0].T;
+
+        scored.Sort((a, b) => b.Score.CompareTo(a.Score));
+
+        // 只怀疑前三名：空表多半是接口留的空壳（EIS_/REPORTWL 这类常年 0 行）
+        for (int i = 0; i < scored.Count && i < 3; i++)
+            scored[i] = (scored[i].T, scored[i].Score + (HasRows(scored[i].T) ? 30 : -60));
+        scored.Sort((a, b) => b.Score.CompareTo(a.Score));
+        return scored[0].T;
     }
 
     private static string? BestCol(List<string> cols, LogicalField f)
