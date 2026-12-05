@@ -1,0 +1,481 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
+using ReportBox.Models;
+using ReportBox.Services;
+
+namespace ReportApp;
+
+public partial class MainWindow : Window
+{
+    private readonly ReportStore _store;
+    private readonly MappingStore _mappings;
+    private readonly SchemaReader _schema = new();
+    private readonly ReportExecutor _exec = new();
+    private readonly AiService _ai = new();
+    private readonly ReportWebHost _web;
+
+    private bool _busy;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        _store = new ReportStore(AppEnv.Config);
+        _mappings = new MappingStore(AppEnv.Config);
+        _web = new ReportWebHost(_store, _exec);
+
+        Loaded += async (_, _) => await InitAsync();
+    }
+
+    private async Task InitAsync()
+    {
+        try
+        {
+            _store.Init();
+            _mappings.Init();
+
+            SourceCombo.ItemsSource = _store.Sources();
+            SourceCombo.SelectedIndex = 0;
+
+            AddChat("ReportBox", "把需求写成一句话，我来出报表。\n例如：这个月各医生的报告工作量、按设备看阳性率、急诊报告超时的清单。", false);
+
+            var src = CurrentSource();
+            if (src != null && !_mappings.All().Any(p => p.SourceId == src.Id))
+            {
+                AddChat("ReportBox", "第一次用这个库，先认一下表结构（只读元数据，不改任何东西）…", false);
+                await EnsureProfileAsync(src, silent: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            AddChat("ReportBox", "启动时出错：" + ex.Message, false);
+        }
+    }
+
+    private DataSourceDef? CurrentSource() => SourceCombo.SelectedItem as DataSourceDef;
+
+    private MappingProfile? CurrentProfile()
+    {
+        var src = CurrentSource();
+        if (src == null) return null;
+        return _mappings.All().FirstOrDefault(p => p.SourceId == src.Id) ?? _mappings.All().FirstOrDefault();
+    }
+
+    // ---------------- 对话 ----------------
+
+    private async void OnAsk(object sender, RoutedEventArgs e) => await AskAsync();
+
+    private async void OnAskKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            e.Handled = true;
+            await AskAsync();
+        }
+    }
+
+    private async Task AskAsync()
+    {
+        if (_busy) return;
+        var q = AskBox.Text.Trim();
+        if (q.Length == 0) return;
+
+        var src = CurrentSource();
+        if (src == null)
+        {
+            AddChat("提示", "还没有数据源，先点右上角「库结构」旁边的数据源下拉看看。", false);
+            return;
+        }
+
+        AddChat("我", q, true);
+        AskBox.Clear();
+
+        _busy = true;
+        BtnAsk.IsEnabled = false;
+        BtnAsk.Content = "生成中…";
+        try
+        {
+            var profile = CurrentProfile();
+            var ans = await Task.Run(() => _ai.AskAsync(q, src, _schema, profile));
+
+            SqlBox.Text = ans.Sql;
+            AddChat("ReportBox", ans.Explain, false);
+
+            if (!string.IsNullOrWhiteSpace(ans.Sql) && ans.Sql.TrimStart().StartsWith("--"))
+            {
+                MetaText.Text = "需要先识别库结构";
+                return;
+            }
+            RunCurrent();
+        }
+        catch (Exception ex)
+        {
+            AddChat("ReportBox", "没做成：" + ex.Message, false);
+        }
+        finally
+        {
+            _busy = false;
+            BtnAsk.IsEnabled = true;
+            BtnAsk.Content = "生成报表";
+        }
+    }
+
+    private void AddChat(string who, string text, bool user)
+    {
+        var textBlock = new TextBlock
+        {
+            Text = text,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12.5,
+            Foreground = new SolidColorBrush(user ? Color.FromRgb(0x1E, 0x29, 0x3B) : Color.FromRgb(0x33, 0x41, 0x55))
+        };
+
+        var head = new TextBlock
+        {
+            Text = who,
+            FontSize = 10.5,
+            Margin = new Thickness(0, 0, 0, 4),
+            Foreground = new SolidColorBrush(user ? Color.FromRgb(0x25, 0x63, 0xEB) : Color.FromRgb(0x94, 0xA3, 0xB8))
+        };
+
+        var panel = new StackPanel();
+        panel.Children.Add(head);
+        panel.Children.Add(textBlock);
+
+        var bubble = new Border
+        {
+            Child = panel,
+            Padding = new Thickness(10, 8, 10, 8),
+            Margin = new Thickness(0, 0, 0, 8),
+            MaxWidth = 320,
+            CornerRadius = new CornerRadius(8),
+            HorizontalAlignment = user ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            Background = new SolidColorBrush(user ? Color.FromRgb(0xEF, 0xF6, 0xFF) : Colors.White),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(0xE5, 0xE9, 0xF0)),
+            BorderThickness = new Thickness(1)
+        };
+
+        ChatList.Children.Add(bubble);
+        ChatScroll.ScrollToEnd();
+    }
+
+    // ---------------- 执行 ----------------
+
+    private void OnRun(object sender, RoutedEventArgs e) => RunCurrent();
+
+    private void RunCurrent()
+    {
+        var src = CurrentSource();
+        var sql = SqlBox.Text.Trim();
+        if (src == null) { MetaText.Text = "没有数据源"; return; }
+        if (sql.Length == 0) return;
+
+        try
+        {
+            var ps = BuildParams(sql);
+            var result = _exec.Execute(src, sql, new Dictionary<string, string?>(), ps);
+
+            ResultGrid.Columns.Clear();
+            for (int i = 0; i < result.Columns.Count; i++)
+            {
+                ResultGrid.Columns.Add(new DataGridTextColumn
+                {
+                    Header = result.Columns[i],
+                    Binding = new Binding($"[{i}]"),
+                    Width = DataGridLength.Auto
+                });
+            }
+            ResultGrid.ItemsSource = result.Rows;
+
+            EmptyHint.Visibility = result.Rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            EmptyHint.Text = "这段条件下没有数据，试试放宽日期";
+
+            MetaText.Text = $"共 {result.Rows.Count} 行 · {result.Columns.Count} 列 · {result.ElapsedMs} ms" +
+                            (result.Truncated ? "（已截断）" : "");
+            RowInfo.Text = result.Rows.Count > 0 ? "可直接看，也可点右上「在浏览器打开」" : "";
+        }
+        catch (Exception ex)
+        {
+            MetaText.Text = "执行失败";
+            EmptyHint.Visibility = Visibility.Visible;
+            EmptyHint.Text = ex.Message;
+            ResultGrid.ItemsSource = null;
+            ResultGrid.Columns.Clear();
+        }
+    }
+
+    private static List<ReportParam> BuildParams(string sql)
+    {
+        var list = new List<ReportParam>();
+        foreach (var name in SqlSafety.ExtractParams(sql))
+        {
+            var lower = name.ToLowerInvariant();
+            var isDate = lower.Contains("date") || lower.StartsWith("from") || lower.StartsWith("to")
+                         || lower.StartsWith("end") || lower.StartsWith("start");
+            var isEnd = lower.StartsWith("to") || lower.StartsWith("end");
+            list.Add(new ReportParam
+            {
+                Name = name,
+                Label = isDate ? (isEnd ? "结束日期" : "开始日期") : name,
+                Type = isDate ? "date" : "text",
+                Default = isDate ? (isEnd ? "today" : "-30") : null
+            });
+        }
+        return list;
+    }
+
+    // ---------------- 保存 / 打开网页 ----------------
+
+    private void OnSaveReport(object sender, RoutedEventArgs e)
+    {
+        var src = CurrentSource();
+        var sql = SqlBox.Text.Trim();
+        if (src == null || sql.Length == 0) { MetaText.Text = "先有 SQL"; return; }
+
+        var name = InputDialog.Show(this, "保存为报表", "给这张报表起个名字（医生看的名字）", "我的报表");
+        if (string.IsNullOrWhiteSpace(name)) return;
+
+        try
+        {
+            var code = "rpt-" + DateTime.Now.ToString("yyMMddHHmmss");
+            _store.Save(new ReportDef
+            {
+                Code = code,
+                Name = name.Trim(),
+                Category = "常用",
+                Description = "",
+                SourceId = src.Id,
+                SqlText = sql,
+                ParamJson = _store.ParamsJson(BuildParams(sql)),
+                IsPublished = true
+            });
+            MetaText.Text = $"已保存「{name.Trim()}」，以后「在浏览器打开」的目录里都能看到";
+            AddChat("ReportBox", $"已保存报表「{name.Trim()}」。要给别人看，点右上「在浏览器打开」。", false);
+        }
+        catch (Exception ex)
+        {
+            MetaText.Text = "保存失败：" + ex.Message;
+        }
+    }
+
+    private void OnOpenBrowser(object sender, RoutedEventArgs e)
+    {
+        var src = CurrentSource();
+        var sql = SqlBox.Text.Trim();
+        if (src == null || sql.Length == 0) { MetaText.Text = "先有 SQL"; return; }
+
+        try
+        {
+            var url = _web.Publish(GuessTitle(sql), sql, src.Id, BuildParams(sql));
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            MetaText.Text = "已在浏览器打开：" + url;
+        }
+        catch (Exception ex)
+        {
+            MetaText.Text = "打开失败：" + ex.Message;
+            MessageBox.Show(this, "本地网页服务启动失败：\n" + ex.Message +
+                                  "\n\n如果是安全软件拦截，允许本程序监听本机端口即可。", "提示");
+        }
+    }
+
+    private static string GuessTitle(string sql)
+    {
+        // 模板第一行注释常写成「标题：指标 / 指标 / 指标」，网页大标题只留前半句，
+        // 否则会被 20 字截断成「...：报告数 / 阳性率 /」这种断尾。
+        var m = System.Text.RegularExpressions.Regex.Match(sql, @"--\s*(.{2,24})");
+        if (!m.Success) return "报表结果";
+
+        var t = m.Groups[1].Value.Trim();
+        var colon = t.IndexOf('：');
+        if (colon >= 4) t = t[..colon];
+        else
+        {
+            var slash = t.IndexOf(" / ", StringComparison.Ordinal);
+            if (slash > 3) t = t[..slash];
+        }
+        return t.Trim().TrimEnd('：', ':', '/', ' ');
+    }
+
+    // ---------------- 库结构 / AI 设置 ----------------
+
+    private async void OnStructure(object sender, RoutedEventArgs e)
+    {
+        var src = CurrentSource();
+        if (src == null) return;
+
+        if (_mappings.All().Any(p => p.SourceId == src.Id))
+        {
+            if (MessageBox.Show(this, "这个库已经识别过了，重新识别会覆盖现有字段对照。继续？", "确认",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        }
+        await EnsureProfileAsync(src, silent: false);
+    }
+
+    private async Task EnsureProfileAsync(DataSourceDef src, bool silent)
+    {
+        try
+        {
+            BtnStruct.IsEnabled = false;
+            var profile = await Task.Run(() => ProfileGuesser.Guess(src, _schema, src.Name + " 库结构",
+                "profile-" + src.Id));
+
+            var old = _mappings.All().FirstOrDefault(p => p.SourceId == src.Id);
+            if (old != null)
+            {
+                profile.Id = old.Id;
+                profile.Code = old.Code;
+            }
+            _mappings.Save(profile);
+
+            var tables = profile.Entities.Where(x => !string.IsNullOrWhiteSpace(x.Table))
+                .Select(x => LogicalModel.Get(x.Entity)?.Label + " → " + x.QualifiedTable);
+            AddChat("ReportBox", "认出来了：" + string.Join("，", tables) + "。字段已经对上，可以直接提需求了。", false);
+        }
+        catch (Exception ex)
+        {
+            if (!silent)
+                MessageBox.Show(this, "读库结构失败：\n" + ex.Message +
+                                      "\n\n先确认数据源能连上（点「测试连接」）。", "提示");
+        }
+        finally
+        {
+            BtnStruct.IsEnabled = true;
+        }
+    }
+
+    private void OnAiSettings(object sender, RoutedEventArgs e)
+    {
+        var s = AppEnv.Ai;
+        var win = new Window
+        {
+            Title = "AI 设置",
+            Width = 520,
+            Height = 330,
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = new SolidColorBrush(Color.FromRgb(0xF6, 0xF8, 0xFB)),
+            ResizeMode = ResizeMode.NoResize
+        };
+
+        var panel = new StackPanel { Margin = new Thickness(18) };
+
+        TextBox MkField(string label, string value, string hint)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = label, FontSize = 12, Foreground = new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B)),
+                Margin = new Thickness(0, 10, 0, 4)
+            });
+            var tb = new TextBox
+            {
+                Text = value, Padding = new Thickness(8, 6, 8, 6),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0xE5, 0xE9, 0xF0))
+            };
+            panel.Children.Add(tb);
+            panel.Children.Add(new TextBlock
+            {
+                Text = hint, FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xB8)),
+                Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap
+            });
+            return tb;
+        }
+
+        panel.Children.Add(new TextBlock
+        {
+            Text = "任何 OpenAI 兼容接口都能用。填完可以直接用自然语言提需求。",
+            FontSize = 12, TextWrapping = TextWrapping.Wrap,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x47, 0x55, 0x69))
+        });
+
+        var baseUrl = MkField("接口地址 BaseUrl", s.BaseUrl,
+            "DeepSeek: https://api.deepseek.com/v1 ｜ 豆包: https://ark.cn-beijing.volces.com/api/v3 ｜ 本地 ollama: http://127.0.0.1:11434/v1");
+        var key = MkField("API Key", s.ApiKey, "只存在本机 %AppData%\\ReportBox\\settings.json，不上传");
+        var model = MkField("模型名", s.Model, "DeepSeek 填 deepseek-chat；豆包填接入点 ID 或 doubao-pro-32k");
+
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
+        var cancel = new Button { Content = "取消", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0) };
+        var ok = new Button
+        {
+            Content = "保存", Padding = new Thickness(16, 6, 16, 6),
+            Background = new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB)),
+            Foreground = Brushes.White, BorderThickness = new Thickness(0)
+        };
+        cancel.Click += (_, _) => win.Close();
+        ok.Click += (_, _) =>
+        {
+            AppEnv.SaveAi(new AiSettings
+            {
+                BaseUrl = baseUrl.Text.Trim(),
+                ApiKey = key.Text.Trim(),
+                Model = model.Text.Trim()
+            });
+            win.Close();
+            AddChat("ReportBox", "AI 设置已保存，现在可以直接说需求了。", false);
+        };
+        bar.Children.Add(cancel);
+        bar.Children.Add(ok);
+        panel.Children.Add(bar);
+
+        win.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        win.ShowDialog();
+    }
+
+    private void OnSourceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        // 换库时清掉结果，避免看着上一家的数字误判
+        ResultGrid.ItemsSource = null;
+        ResultGrid.Columns.Clear();
+        EmptyHint.Visibility = Visibility.Visible;
+        EmptyHint.Text = "输入一句话，或者直接改下面的 SQL 点试运行";
+        MetaText.Text = "还没有执行";
+    }
+}
+
+/// <summary>一个够用的输入框，不值得为它建一个窗口类文件。</summary>
+public static class InputDialog
+{
+    public static string? Show(Window owner, string title, string label, string defaultValue)
+    {
+        var win = new Window
+        {
+            Title = title, Width = 420, Height = 190, Owner = owner,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            Background = new SolidColorBrush(Color.FromRgb(0xF6, 0xF8, 0xFB))
+        };
+
+        var panel = new StackPanel { Margin = new Thickness(18) };
+        panel.Children.Add(new TextBlock
+        {
+            Text = label, FontSize = 12.5, Margin = new Thickness(0, 0, 0, 8),
+            Foreground = new SolidColorBrush(Color.FromRgb(0x47, 0x55, 0x69))
+        });
+
+        var box = new TextBox { Text = defaultValue, Padding = new Thickness(8, 6, 8, 6) };
+        panel.Children.Add(box);
+
+        string? result = null;
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
+        var cancel = new Button { Content = "取消", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0) };
+        var ok = new Button
+        {
+            Content = "确定", Padding = new Thickness(16, 6, 16, 6),
+            Background = new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB)),
+            Foreground = Brushes.White, BorderThickness = new Thickness(0)
+        };
+        cancel.Click += (_, _) => win.Close();
+        ok.Click += (_, _) => { result = box.Text; win.Close(); };
+        bar.Children.Add(cancel);
+        bar.Children.Add(ok);
+        panel.Children.Add(bar);
+
+        win.Content = panel;
+        win.Loaded += (_, _) => box.Focus();
+        win.ShowDialog();
+        return result;
+    }
+}

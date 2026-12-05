@@ -1,20 +1,20 @@
 @model List<MappingProfile>
 @{
-    ViewData["Title"] = "映射配置";
-    ViewData["Subtitle"] = "把标准字段接到医院真实表上，一家厂商配一次，同行医院直接复用";
+    ViewData["Title"] = "库结构";
+    ViewData["Subtitle"] = "配一次就够，平时不用管；只为了让模板认得你们库的字段";
     var sources = ViewBag.Sources as List<DataSourceDef> ?? new List<DataSourceDef>();
 }
 
 <div class="stack">
     <div class="card">
         <div class="card-head">
-            <div class="card-title">新建映射：连上库，让工具先猜一遍</div>
+            <div class="card-title">识别库结构</div>
         </div>
         <div class="card-body">
             <div class="muted" style="line-height:1.8;margin-bottom:14px">
-                工具会读库里的表清单，按表名猜「检查记录」和「报告记录」两张主表，再按列名把标准字段对上，
-                连「申请科室」「报告医生」这种要关联别的表取名字的，也会自动生成子查询。
-                猜出来的东西只是草稿，猜错的到下一步改一下就行 —— 总比从空白开始快。
+                选一个数据源，工具会读表清单，自动认出「检查记录」「报告记录」两张主表，
+                再把患者姓名、报告医生、阳性标记这些字段对上，连要关联别表取名字的都一起生成。
+                猜错的改一下就行，改完模板就能直接生成报表 —— 这是唯一需要你做的一次性准备。
             </div>
             <form method="post" asp-action="Create" class="filter-bar">
                 @Html.AntiForgeryToken()
@@ -28,11 +28,11 @@
                     </select>
                 </div>
                 <div class="filter-item" style="min-width:240px">
-                    <label class="label">配置名称（写清厂商/医院，便于复用）</label>
+                    <label class="label">名称（写清厂商/医院，便于复用）</label>
                     <input type="text" name="name" placeholder="例如：卫宁健康 · 某某人民医院" />
                 </div>
                 <div class="filter-actions">
-                    <button type="submit" class="btn btn-primary">自动识别并创建</button>
+                    <button type="submit" class="btn btn-primary">识别并保存</button>
                 </div>
             </form>
         </div>
@@ -40,7 +40,7 @@
 
     <div class="card">
         <div class="card-head">
-            <div class="card-title">已有映射</div>
+            <div class="card-title">已识别</div>
             <span class="muted">@Model.Count 份</span>
         </div>
         <div class="card-body" style="border-bottom:1px solid var(--border)">
@@ -113,8 +113,8 @@
                             </td>
                             <td class="muted" style="font-size:12px">@p.UpdatedAt.ToString("MM-dd HH:mm")</td>
                             <td>
-                                <a class="btn btn-primary btn-sm" asp-action="Edit" asp-route-id="@p.Id">编辑字段</a>
-                                <a class="btn btn-secondary btn-sm" asp-action="Check" asp-route-id="@p.Id">模板自检</a>
+                                <a class="btn btn-primary btn-sm" asp-action="Edit" asp-route-id="@p.Id">看字段</a>
+                                <a class="btn btn-secondary btn-sm" asp-action="Check" asp-route-id="@p.Id">能跑哪些报表</a>
                                 <a class="btn btn-ghost btn-sm" asp-action="Export" asp-route-id="@p.Id">导出</a>
                                 <form method="post" asp-action="Delete" asp-route-id="@p.Id" class="inline"
                                       onsubmit="return confirm('删除这份映射？已引用它的报表会失效。')">

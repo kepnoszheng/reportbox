@@ -1,0 +1,152 @@
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using ReportBox.Models;
+using ReportBox.Services;
+
+namespace ReportApp;
+
+public class AiAnswer
+{
+    public string Sql { get; set; } = "";
+    public string Explain { get; set; } = "";
+    public bool FromAi { get; set; }
+    public List<string> Tables { get; set; } = new();
+}
+
+/// <summary>
+/// 一句话 → SQL。走 OpenAI 兼容接口，DeepSeek / 豆包 / Kimi / 通义 / 本地 ollama 都能接。
+/// 没配 key 时退回到"关键词匹配内置模板"，至少不会白屏。
+/// </summary>
+public class AiService
+{
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(90) };
+
+    public async Task<AiAnswer> AskAsync(string question, DataSourceDef src, SchemaReader reader,
+        MappingProfile? profile, CancellationToken ct = default)
+    {
+        var (schema, tables) = SchemaContext.Build(src, reader, profile, question);
+
+        if (!AppEnv.Ai.Ready)
+            return Fallback(question, profile, src.Provider, tables);
+
+        var system = $"""
+            你是医院 RIS（放射信息系统）的报表 SQL 工程师。根据用户的一句话需求，写一条只读 SQL。
+
+            数据库类型：{DbProviders.Label(src.Provider)}
+            {SchemaContext.DialectHint(src.Provider)}
+
+            可用表结构（只给了相关表，字段名必须来自这里，不要臆造）：
+            {schema}
+
+            硬性要求：
+            1. 只输出 SQL 本身，不要 markdown 代码块，不要解释。
+            2. 只能是单条 SELECT（可用 WITH），绝不能有 INSERT/UPDATE/DELETE/DDL。
+            3. 日期范围用命名参数 @from 和 @to，不要写死日期。
+            4. 结果列用中文别名，医生要直接看得懂。
+            5. 比率类用 ROUND(..., 1)，别输出一长串小数。
+            """;
+
+        try
+        {
+            var content = await ChatAsync(system, question, ct);
+            var sql = CleanSql(content);
+            SqlSafety.Validate(sql);
+            return new AiAnswer
+            {
+                Sql = sql,
+                Explain = "AI 已根据需求生成 SQL，可直接试运行。",
+                FromAi = true,
+                Tables = tables
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // AI 出错别把路堵死：退回模板匹配，并说清原因
+            var fb = Fallback(question, profile, src.Provider, tables);
+            fb.Explain = "AI 调用失败（" + Short(ex.Message) + "），先按内置模板生成，可在下方改 SQL。";
+            return fb;
+        }
+    }
+
+    private async Task<string> ChatAsync(string system, string user, CancellationToken ct)
+    {
+        var s = AppEnv.Ai;
+        var body = new
+        {
+            model = s.Model,
+            temperature = 0,
+            messages = new object[]
+            {
+                new { role = "system", content = system },
+                new { role = "user", content = user }
+            }
+        };
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, s.BaseUrl.TrimEnd('/') + "/chat/completions");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", s.ApiKey);
+        req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+
+        using var resp = await Http.SendAsync(req, ct);
+        var text = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+            throw new BusinessException($"接口返回 {(int)resp.StatusCode}：{Short(text)}");
+
+        using var doc = JsonDocument.Parse(text);
+        var content = doc.RootElement
+            .GetProperty("choices")[0]
+            .GetProperty("message")
+            .GetProperty("content")
+            .GetString();
+        if (string.IsNullOrWhiteSpace(content)) throw new BusinessException("模型返回了空内容");
+        return content!;
+    }
+
+    /// <summary>模型爱加 ```sql 包裹，剥掉；顺带去掉结尾分号。</summary>
+    private static string CleanSql(string raw)
+    {
+        var s = raw.Trim();
+        var m = Regex.Match(s, "```(?:sql|SQL)?\\s*([\\s\\S]*?)```");
+        if (m.Success) s = m.Groups[1].Value.Trim();
+        s = Regex.Replace(s, "^\\s*(SQL|sql)\\s*[:：]", "");
+        s = s.TrimEnd().TrimEnd(';');
+        return s;
+    }
+
+    private static string Short(string s) => s.Length <= 120 ? s : s[..120] + "…";
+
+    /// <summary>没有 AI 时的兜底：按关键词挑一张内置模板，用当前库结构翻译成 SQL。</summary>
+    private AiAnswer Fallback(string question, MappingProfile? profile, string provider, List<string> tables)
+    {
+        var list = TemplateLibrary.All();
+        string code =
+            question.Contains("退改") || question.Contains("修改次数") ? "tpl-modify-rank"
+            : question.Contains("超时") ? "tpl-overtime-detail"
+            : question.Contains("急诊") ? "tpl-emergency-tat"
+            : question.Contains("阳性率") && (question.Contains("设备") || question.Contains("机器")) ? "tpl-modality-volume"
+            : question.Contains("科室") && (question.Contains("开单") || question.Contains("申请")) ? "tpl-dept-volume"
+            : question.Contains("科室") ? "tpl-dept-report"
+            : question.Contains("趋势") || question.Contains("每月") || question.Contains("按月") ? "tpl-monthly-trend"
+            : question.Contains("每天") || question.Contains("每日") || question.Contains("按天") ? "tpl-daily-volume"
+            : question.Contains("年龄") ? "tpl-age-dist"
+            : question.Contains("审核") ? "tpl-auditor-workload"
+            : question.Contains("工作量") || question.Contains("医生") ? "tpl-doctor-workload"
+            : "tpl-report-detail";
+
+        var tpl = list.First(t => t.Code == code);
+
+        var missing = new List<string>();
+        var sql = profile == null
+            ? "-- 还没识别这个库的结构，请先点右上角「库结构」识别一次\n-- 下面是你现在库里的表：\n-- " +
+              string.Join("\n-- ", tables)
+            : SemanticCompiler.Compile(tpl.SqlText, profile, missing);
+
+        var explain = missing.Count > 0
+            ? $"匹配到模板「{tpl.Name}」，但这些字段还没对上：{string.Join("、", missing)}。"
+            : $"未配置 AI 接口，已按关键词匹配模板「{tpl.Name}」。在「AI 设置」里填上 key，就能直接用自然语言提需求。";
+
+        return new AiAnswer { Sql = sql, Explain = explain, FromAi = false, Tables = tables };
+    }
+}

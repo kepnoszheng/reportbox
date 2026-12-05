@@ -3,8 +3,8 @@
 @{
     var p = (MappingProfile)ViewBag.Profile;
     var source = (DataSourceDef)ViewBag.Source;
-    ViewData["Title"] = "模板自检 · " + p.Name;
-    ViewData["Subtitle"] = "拿 12 张内置模板把这份映射过一遍，看哪些能跑、哪些还缺字段";
+    ViewData["Title"] = "这个库能跑哪些报表";
+    ViewData["Subtitle"] = "12 张内置报表逐张试一遍，看哪些直接可用、哪些还缺字段";
     var ok = Model.Count(x => x.Status == "可运行" || x.Status == "无数据");
 }
 
@@ -13,7 +13,7 @@
         <div class="card-body">
             <div class="filter-bar">
                 <div class="filter-item">
-                    <label class="label">映射</label>
+                    <label class="label">库结构</label>
                     <input type="text" value="@p.Name" disabled />
                 </div>
                 <div class="filter-item">

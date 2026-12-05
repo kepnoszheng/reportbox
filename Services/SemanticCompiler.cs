@@ -21,48 +21,82 @@ public static class SemanticCompiler
 
     public static bool HasTokens(string sql) => !string.IsNullOrEmpty(sql) && sql.Contains('{');
 
-    /// <summary>编译。missing 收集缺失的字段中文名，用于给实施一句人话提示。</summary>
+    /// <summary>
+    /// 编译。missing 收集缺失的字段中文名，用于给实施一句人话提示。
+    ///
+    /// 不是简单做文本替换，而是先把用到的字段展开成一层 CTE（相当于一个"标准视图"），
+    /// 再让统计部分去查它。这样生成的 SQL 干净可读，实施看得懂也改得动。
+    /// </summary>
     public static string Compile(string sql, MappingProfile? profile, List<string> missing)
     {
         if (!HasTokens(sql)) return sql;
 
         if (profile == null)
         {
-            missing.Add("尚未选择映射配置");
+            missing.Add("还没有识别这个库的结构（设置 · 库结构）");
             return sql;
         }
 
-        // 先处理 {entity.field}
-        sql = FieldRef.Replace(sql, m =>
+        // 按实体归集用到的字段，去重后再展开，避免同一个子查询在 SQL 里出现七八遍
+        var used = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match m in FieldRef.Matches(sql))
         {
             var entity = m.Groups[1].Value.ToLowerInvariant();
             var field = m.Groups[2].Value.ToLowerInvariant();
-            var def = LogicalModel.Field(entity, field);
-            var expr = profile.Entity(entity)?.Expr(field);
-            if (string.IsNullOrWhiteSpace(expr))
-            {
-                var label = def?.Label ?? (entity + "." + field);
-                if (!missing.Contains(label)) missing.Add(label);
-                return "NULL";
-            }
-            return "(" + expr + ")";
-        });
+            if (!used.TryGetValue(entity, out var list)) { list = new List<string>(); used[entity] = list; }
+            if (!list.Contains(field)) list.Add(field);
+        }
 
-        // 再处理 {entity}
-        sql = EntityRef.Replace(sql, m =>
+        var ctes = new List<string>();
+        foreach (var (entity, fields) in used)
         {
-            var entity = m.Groups[1].Value.ToLowerInvariant();
             var em = profile.Entity(entity);
             if (em == null || string.IsNullOrWhiteSpace(em.Table))
             {
                 var label = "实体 " + (LogicalModel.Get(entity)?.Label ?? entity);
                 if (!missing.Contains(label)) missing.Add(label);
-                return "/* 未映射 */ NULL";
+                continue;
             }
-            return em.QualifiedTable;
+
+            var cols = new List<string>();
+            foreach (var f in fields)
+            {
+                var expr = em.Expr(f);
+                if (string.IsNullOrWhiteSpace(expr))
+                {
+                    var label = LogicalModel.Field(entity, f)?.Label ?? (entity + "." + f);
+                    if (!missing.Contains(label)) missing.Add(label);
+                    continue;
+                }
+                cols.Add($"{expr} AS f_{f}");
+            }
+            if (cols.Count == 0) continue;
+
+            ctes.Add($"v_{entity} AS (\n    SELECT {string.Join(",\n           ", cols)}\n    FROM {em.QualifiedTable}\n)");
+        }
+
+        sql = FieldRef.Replace(sql, m =>
+            $"v_{m.Groups[1].Value.ToLowerInvariant()}.f_{m.Groups[2].Value.ToLowerInvariant()}");
+
+        sql = EntityRef.Replace(sql, m =>
+        {
+            var entity = m.Groups[1].Value.ToLowerInvariant();
+            if (profile.Entity(entity) == null || string.IsNullOrWhiteSpace(profile.Entity(entity)!.Table))
+                return "/* 未映射 */ NULL";
+            return "v_" + entity;
         });
 
-        return sql;
+        if (ctes.Count == 0) return sql;
+
+        // 手写的 SQL 可能自己带 WITH，那就把标准视图追加在它后面
+        var trimmed = sql.TrimStart();
+        if (trimmed.StartsWith("WITH ", StringComparison.OrdinalIgnoreCase))
+        {
+            var idx = sql.IndexOf("WITH", StringComparison.OrdinalIgnoreCase) + 4;
+            return sql[..idx] + " " + string.Join(",\n", ctes) + ",\n" + sql[idx..].TrimStart();
+        }
+
+        return "WITH " + string.Join(",\n", ctes) + "\n" + sql;
     }
 
     /// <summary>编译，缺字段直接抛业务异常，给实施一句人话。</summary>

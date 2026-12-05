@@ -8,24 +8,27 @@ public class TemplateController : Controller
 {
     private readonly ReportStore _store;
     private readonly MappingStore _mappings;
-    public TemplateController(ReportStore store, MappingStore mappings)
+    private readonly SchemaReader _schema;
+    public TemplateController(ReportStore store, MappingStore mappings, SchemaReader schema)
     {
         _store = store;
         _mappings = mappings;
+        _schema = schema;
     }
 
     public IActionResult Index()
     {
         ViewBag.Existing = _store.Reports().Select(r => r.Code).ToHashSet();
-        ViewBag.Profiles = _mappings.All();
-        ViewBag.ProfileId = _mappings.All().FirstOrDefault()?.Id ?? 0;
         return View(TemplateLibrary.All());
     }
 
-    /// <summary>把模板复制成一张新报表，然后跳到设计器改表名。</summary>
+    /// <summary>
+    /// 把模板变成一张真实报表：当场用这家医院的库结构翻译成能直接跑的 SQL。
+    /// 翻译一次就够了，之后实施看到的、改的都是普通 SQL。
+    /// </summary>
     [HttpPost]
     [ValidateAntiForgeryToken]
-    public IActionResult Import(string code, int profileId = 0)
+    public IActionResult Import(string code)
     {
         var tpl = TemplateLibrary.All().FirstOrDefault(t => t.Code == code);
         if (tpl == null)
@@ -34,7 +37,26 @@ public class TemplateController : Controller
             return RedirectToAction(nameof(Index));
         }
 
-        if (profileId == 0) profileId = _mappings.All().FirstOrDefault()?.Id ?? 0;
+        var src = _store.DefaultSource();
+        var profile = _mappings.All().FirstOrDefault(p => p.SourceId == src.Id) ?? _mappings.All().FirstOrDefault();
+
+        // 没有映射就先自动认一遍库，别让人先去做配置
+        if (profile == null)
+        {
+            try
+            {
+                profile = ProfileGuesser.Guess(src, _schema, src.Name + " 库结构", "profile-" + src.Id);
+                _mappings.Save(profile);
+            }
+            catch (Exception ex)
+            {
+                TempData["Error"] = "读库结构失败：" + ex.Message;
+                return RedirectToAction(nameof(Index));
+            }
+        }
+
+        var missing = new List<string>();
+        var sql = SemanticCompiler.Compile(tpl.SqlText, profile, missing);
 
         var baseCode = tpl.Code.Replace("tpl-", "");
         var code2 = baseCode;
@@ -47,16 +69,16 @@ public class TemplateController : Controller
             Name = tpl.Name,
             Category = tpl.Category,
             Description = tpl.Description,
-            SourceId = _store.DefaultSource().Id,
-            ProfileId = profileId,
-            SqlText = tpl.SqlText,
+            SourceId = src.Id,
+            SqlText = sql,
             ParamJson = _store.ParamsJson(tpl.Params),
             IsPublished = false
         };
         _store.Save(def);
 
-        var saved = _store.Get(code2);
-        TempData["Success"] = $"已从模板创建「{tpl.Name}」，改好表名后点保存即可。";
-        return RedirectToAction("Index", "Design", new { id = saved?.Id ?? 0 });
+        TempData["Success"] = missing.Count == 0
+            ? $"已生成「{tpl.Name}」，SQL 已按本库翻译好，直接能跑。"
+            : $"已生成「{tpl.Name}」，但还缺这些字段：{string.Join("、", missing)}，去「库结构」里补上即可。";
+        return RedirectToAction("Index", "Design", new { id = _store.Get(code2)?.Id ?? 0 });
     }
 }

@@ -1,10 +1,21 @@
+# 构建产物
 bin/
 obj/
+publish/
+.vs/
+*.user
+
+# 本地数据库与运行日志
 *.db
 *.db-shm
 *.db-wal
 run.log
 run.err.log
-publish/
-.vs/
-*.user
+
+# 截图：只收 README 用到的那几张
+*.png
+!docs/images/*.png
+
+# 系统
+Thumbs.db
+.DS_Store
