@@ -16,6 +16,15 @@ public partial class App : Application
             return;
         }
 
+        // 预置数据源：--addsource="名称|类型|连接串"（部署时把连接先写进去，打开就能用）
+        var addSrc = e.Args.FirstOrDefault(a => a.StartsWith("--addsource=", StringComparison.OrdinalIgnoreCase));
+        if (addSrc != null)
+        {
+            var spec = addSrc["--addsource=".Length..].Trim('"');
+            Task.Run(() => Environment.Exit(SelfTest.AddSource(spec)));
+            return;
+        }
+
         // 自检模式：不弹窗，跑完自己退出（现场验收和自动化测试用）
         if (e.Args.Any(a => a.Equals("--selftest", StringComparison.OrdinalIgnoreCase)))
         {

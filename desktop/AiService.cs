@@ -14,6 +14,9 @@ public class AiAnswer
     public string Explain { get; set; } = "";
     public bool FromAi { get; set; }
     public List<string> Tables { get; set; } = new();
+
+    /// <summary>从需求里认出来的参数（主要是日期区间），没认出来就别传，走模板默认值。</summary>
+    public Dictionary<string, string?> Raw { get; set; } = new();
 }
 
 /// <summary>
@@ -147,6 +150,71 @@ public class AiService
             ? $"匹配到模板「{tpl.Name}」，但这些字段还没对上：{string.Join("、", missing)}。"
             : $"未配置 AI 接口，已按关键词匹配模板「{tpl.Name}」。在「AI 设置」里填上 key，就能直接用自然语言提需求。";
 
-        return new AiAnswer { Sql = sql, Explain = explain, FromAi = false, Tables = tables };
+        // "4月的""上个月""今年"这类说法直接从需求里认，省得人再去点日期
+        var raw = new Dictionary<string, string?>();
+        var range = ParseRange(question);
+        if (range.HasValue)
+        {
+            raw["from"] = range.Value.From.ToString("yyyy-MM-dd");
+            raw["to"] = range.Value.To.ToString("yyyy-MM-dd");
+            explain += $"（统计区间：{raw["from"]} ~ {raw["to"]}）";
+        }
+
+        return new AiAnswer { Sql = sql, Explain = explain, FromAi = false, Tables = tables, Raw = raw };
+    }
+
+    /// <summary>把"2024年4月""上个月""今年""昨天"认成具体日期区间。</summary>
+    private static (DateTime From, DateTime To)? ParseRange(string q)
+    {
+        var today = DateTime.Today;
+
+        var m = Regex.Match(q, @"(\d{4})\s*年\s*(\d{1,2})\s*月");
+        if (m.Success)
+        {
+            var y = int.Parse(m.Groups[1].Value);
+            var mo = int.Parse(m.Groups[2].Value);
+            if (mo is >= 1 and <= 12)
+            {
+                var f = new DateTime(y, mo, 1);
+                return (f, f.AddMonths(1).AddDays(-1));
+            }
+        }
+
+        // 只写"4月"，按今年算；今年还没到就按下一年
+        m = Regex.Match(q, @"(?:^|[^\d])(\d{1,2})\s*月");
+        if (m.Success)
+        {
+            var mo = int.Parse(m.Groups[1].Value);
+            if (mo is >= 1 and <= 12)
+            {
+                var y = mo <= today.Month ? today.Year : today.Year - 1;
+                var f = new DateTime(y, mo, 1);
+                return (f, f.AddMonths(1).AddDays(-1));
+            }
+        }
+
+        if (q.Contains("上个月") || q.Contains("上月"))
+        {
+            var f = new DateTime(today.Year, today.Month, 1).AddMonths(-1);
+            return (f, f.AddMonths(1).AddDays(-1));
+        }
+        if (q.Contains("这个月") || q.Contains("本月") || q.Contains("当月"))
+        {
+            var f = new DateTime(today.Year, today.Month, 1);
+            return (f, f.AddMonths(1).AddDays(-1));
+        }
+        if (q.Contains("去年"))
+        {
+            var f = new DateTime(today.Year - 1, 1, 1);
+            return (f, f.AddYears(1).AddDays(-1));
+        }
+        if (q.Contains("今年"))
+            return (new DateTime(today.Year, 1, 1), today);
+        if (q.Contains("昨天"))
+            return (today.AddDays(-1), today.AddDays(-1));
+        if (q.Contains("上个星期") || q.Contains("上周"))
+            return (today.AddDays(-(int)today.DayOfWeek - 6), today.AddDays(-(int)today.DayOfWeek));
+
+        return null;
     }
 }

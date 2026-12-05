@@ -25,7 +25,13 @@ public static class SelfTest
             if (i <= 0) throw new BusinessException("格式应为 --testconn=\"类型|连接串\"");
 
             var provider = spec[..i].Trim();
-            var conn = spec[(i + 1)..].Trim();
+            var rest = spec[(i + 1)..].Trim();
+            // 可选：类型|连接串|开始日期|结束日期，现场想验证某段时间的数据时用
+            var seg = rest.Split('|');
+            var conn = seg[0].Trim();
+            var raw = new Dictionary<string, string?>();
+            if (seg.Length >= 3) raw["from"] = seg[1].Trim();
+            if (seg.Length >= 4) raw["to"] = seg[2].Trim();
             var store = new ReportStore(AppEnv.Config);
             var src = new DataSourceDef { Name = "临时测试", Provider = provider, ConnectionString = conn };
 
@@ -58,9 +64,17 @@ public static class SelfTest
                 log.AppendLine("试跑模板: " + tpl.Name);
                 log.AppendLine(sql);
 
-                var res = new ReportExecutor().Execute(src, sql, new Dictionary<string, string?>(), tpl.Params);
+                var res = new ReportExecutor().Execute(src, sql, raw, tpl.Params);
+                if (res.Rows.Count == 0 && raw.Count == 0)
+                {
+                    // 默认范围是"本月"，演示库/历史库常常没数据 —— 按全时段再跑一次，
+                    // 目的是证明"这个库确实能出报表"，而不是"这个月没病人"
+                    log.AppendLine("  （本月范围无数据，按全时段重跑）");
+                    res = new ReportExecutor().Execute(src, sql,
+                        new Dictionary<string, string?> { ["from"] = "1900-01-01", ["to"] = "2200-12-31" }, tpl.Params);
+                }
                 log.AppendLine($"执行: {res.Rows.Count} 行 / {res.Columns.Count} 列 / {res.ElapsedMs} ms");
-                foreach (var row in res.Rows.Take(3))
+                foreach (var row in res.Rows.Take(5))
                     log.AppendLine("  " + string.Join(" | ", row.Select(x => x?.ToString() ?? "")));
                 if (res.Rows.Count == 0) log.AppendLine("  （0 行不代表失败，可能是时间范围内确实没数据）");
             }
@@ -74,6 +88,66 @@ public static class SelfTest
         }
 
         try { File.WriteAllText(Path.Combine(AppEnv.DataDir, "testconn.log"), log.ToString()); } catch { }
+        return code;
+    }
+
+    /// <summary>
+    /// 预置一个数据源并顺手识别库结构：--addsource="医院 RIS 库|Oracle|User Id=..;..."
+    /// 给客户部署时可以把连接先写进去，打开就能用，不用现场点"＋"再填一遍。
+    /// </summary>
+    public static int AddSource(string spec)
+    {
+        var log = new StringBuilder();
+        int code = 0;
+        try
+        {
+            var seg = spec.Split('|');
+            if (seg.Length < 3) throw new BusinessException("格式应为 --addsource=\"名称|类型|连接串\"");
+            var name = seg[0].Trim();
+            var provider = seg[1].Trim();
+            var conn = seg[2].Trim();
+
+            var store = new ReportStore(AppEnv.Config);
+            store.Init();
+            var mappings = new MappingStore(AppEnv.Config);
+            mappings.Init();
+
+            var old = store.Sources().FirstOrDefault(s => s.Name == name);
+            if (old != null)
+            {
+                log.AppendLine($"已有同名数据源 #{old.Id}，跳过（想改请用界面）");
+                code = 0;
+            }
+            else
+            {
+                var id = store.AddSource(new DataSourceDef
+                {
+                    Name = name,
+                    Provider = provider,
+                    ConnectionString = conn
+                });
+                log.AppendLine($"已添加数据源 #{id}：{name}（{DbProviders.Label(provider)}）");
+
+                var src = store.GetSource(id)!;
+                var t = store.TestSource(src);
+                log.AppendLine((t.Ok ? "连接: 通  " : "连接: 不通  ") + t.Message);
+                if (t.Ok)
+                {
+                    var profile = ProfileGuesser.Guess(src, new SchemaReader(), name + " 库结构", "profile-" + id);
+                    mappings.Save(profile);
+                    foreach (var em in profile.Entities.Where(x => !string.IsNullOrWhiteSpace(x.Table)))
+                        log.AppendLine($"  {LogicalModel.Get(em.Entity)?.Label} -> {em.QualifiedTable}（{em.Fields.Count} 字段）");
+                }
+                else code = 1;
+            }
+        }
+        catch (Exception ex)
+        {
+            log.AppendLine("出错: " + ex.Message);
+            code = 1;
+        }
+
+        try { File.WriteAllText(Path.Combine(AppEnv.DataDir, "addsource.log"), log.ToString()); } catch { }
         return code;
     }
 

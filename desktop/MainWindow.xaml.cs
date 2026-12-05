@@ -103,6 +103,7 @@ public partial class MainWindow : Window
             var ans = await Task.Run(() => _ai.AskAsync(q, src, _schema, profile));
 
             SqlBox.Text = ans.Sql;
+            _lastRaw = ans.Raw ?? new Dictionary<string, string?>();
             AddChat("ReportBox", ans.Explain, false);
 
             if (!string.IsNullOrWhiteSpace(ans.Sql) && ans.Sql.TrimStart().StartsWith("--"))
@@ -167,6 +168,8 @@ public partial class MainWindow : Window
 
     private void OnRun(object sender, RoutedEventArgs e) => RunCurrent();
 
+    private Dictionary<string, string?> _lastRaw = new();
+
     private void RunCurrent()
     {
         var src = CurrentSource();
@@ -177,7 +180,7 @@ public partial class MainWindow : Window
         try
         {
             var ps = BuildParams(sql);
-            var result = _exec.Execute(src, sql, new Dictionary<string, string?>(), ps);
+            var result = _exec.Execute(src, sql, _lastRaw, ps);
 
             ResultGrid.Columns.Clear();
             for (int i = 0; i < result.Columns.Count; i++)
