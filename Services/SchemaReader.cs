@@ -13,12 +13,18 @@ public class SchemaReader
 
     public List<TableInfo> Tables(DataSourceDef src)
     {
+        // Oracle 走 USER_TABLES：只看当前账号自己的表。
+        // 用 ALL_TABLES 在医院库里会把 CTXSYS/MDSYS/OLAPSYS 的上百张系统表一起捞出来，
+        // 识别会被这些 DR$/OGIS_ 垃圾表淹没。
         var sql = src.Provider switch
         {
             DbProviders.SqlServer =>
-                "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME",
+                "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES " +
+                "WHERE TABLE_TYPE='BASE TABLE' AND TABLE_SCHEMA NOT IN ('sys','INFORMATION_SCHEMA') ORDER BY TABLE_NAME",
             DbProviders.Oracle =>
-                "SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE OWNER NOT IN ('SYS','SYSTEM') ORDER BY TABLE_NAME",
+                "SELECT USER AS OWNER, TABLE_NAME FROM USER_TABLES " +
+                "WHERE TABLE_NAME NOT LIKE 'DR$%' AND TABLE_NAME NOT LIKE 'BIN$%' " +
+                "AND TABLE_NAME NOT LIKE 'MVIEW$%' AND TABLE_NAME NOT LIKE 'MLOG$%' ORDER BY TABLE_NAME",
             DbProviders.MySql =>
                 "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME",
             DbProviders.PostgreSql =>
@@ -26,6 +32,23 @@ public class SchemaReader
             _ => "SELECT 'main', name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
         };
 
+        var list = ReadTables(src, sql);
+
+        // 只读账号直接连到别人 schema 时 USER_TABLES 是空的，这时退回 ALL_TABLES，
+        // 但把系统 schema 全部排掉。
+        if (list.Count == 0 && src.Provider == DbProviders.Oracle)
+        {
+            list = ReadTables(src,
+                "SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE OWNER NOT IN " +
+                "('SYS','SYSTEM','CTXSYS','MDSYS','OLAPSYS','XDB','WMSYS','EXFSYS','ORDSYS','ORDDATA'," +
+                "'SYSMAN','DBSNMP','OUTLN','APPQOSSYS','DVSYS','LBACSYS','AUDSYS','GSMADMIN_INTERNAL') " +
+                "AND TABLE_NAME NOT LIKE 'DR$%' ORDER BY TABLE_NAME");
+        }
+        return list;
+    }
+
+    private static List<TableInfo> ReadTables(DataSourceDef src, string sql)
+    {
         var list = new List<TableInfo>();
         using var conn = DbFactory.Create(src);
         conn.Open();

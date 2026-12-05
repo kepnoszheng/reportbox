@@ -29,16 +29,26 @@ public static class DbFactory
         return conn;
     }
 
+    /// <summary>
+    /// Oracle 的绑定变量名不能是保留字——SQL 里写 :from / :to / :level 会直接 ORA-01745。
+    /// 统一加 p_ 前缀是唯一不会踩坑的写法，其他库保持原样。
+    /// </summary>
+    public static string ParamName(string name, string provider)
+        => provider == DbProviders.Oracle ? "p_" + name : name;
+
     /// <summary>Oracle 只认 :name，其余库用 @name。</summary>
     public static string AdaptSql(string sql, string provider)
         => provider == DbProviders.Oracle
-            ? Regex.Replace(sql, @"@([A-Za-z_][A-Za-z0-9_]*)", ":$1")
+            ? Regex.Replace(sql, @"@([A-Za-z_][A-Za-z0-9_]*)",
+                m => ":" + ParamName(m.Groups[1].Value, provider))
             : sql;
 
     public static DbParameter CreateParameter(DbCommand cmd, string name, object? value, string provider)
     {
         var p = cmd.CreateParameter();
-        p.ParameterName = provider == DbProviders.Oracle ? ":" + name : "@" + name;
+        p.ParameterName = provider == DbProviders.Oracle
+            ? ":" + ParamName(name, provider)
+            : "@" + name;
         p.Value = value ?? DBNull.Value;
         cmd.Parameters.Add(p);
         return p;

@@ -30,6 +30,9 @@
                     <TextBlock Text="数据源" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0" />
                     <ComboBox x:Name="SourceCombo" Width="240" DisplayMemberPath="Name"
                               SelectionChanged="OnSourceChanged" VerticalContentAlignment="Center" />
+                    <Button x:Name="BtnAddSource" Content="＋" Click="OnAddSource" Margin="6,0,0,0"
+                            Padding="9,4" Background="#1E293B" Foreground="#E2E8F0" BorderBrush="#334155"
+                            ToolTip="新增数据源（可连远程库）" />
                     <Button x:Name="BtnStruct" Content="库结构" Click="OnStructure" Margin="8,0,0,0"
                             Padding="10,5" Background="#1E293B" Foreground="#E2E8F0" BorderBrush="#334155" />
                     <Button x:Name="BtnAi" Content="AI 设置" Click="OnAiSettings" Margin="8,0,0,0"

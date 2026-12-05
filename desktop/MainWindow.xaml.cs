@@ -433,6 +433,20 @@ public partial class MainWindow : Window
         EmptyHint.Text = "输入一句话，或者直接改下面的 SQL 点试运行";
         MetaText.Text = "还没有执行";
     }
+
+    private async void OnAddSource(object sender, RoutedEventArgs e)
+    {
+        var win = new SourceWindow(_store) { Owner = this };
+        if (win.ShowDialog() != true || win.Created == null) return;
+
+        var list = _store.Sources();
+        SourceCombo.ItemsSource = list;
+        var added = list.FirstOrDefault(s => s.Id == win.Created.Id) ?? list.LastOrDefault();
+        if (added != null) SourceCombo.SelectedItem = added;
+
+        AddChat("ReportBox", $"已添加「{added?.Name}」。先认一下它的表结构（只读元数据，不改任何东西）…", false);
+        if (added != null) await EnsureProfileAsync(added, silent: false);
+    }
 }
 
 /// <summary>一个够用的输入框，不值得为它建一个窗口类文件。</summary>

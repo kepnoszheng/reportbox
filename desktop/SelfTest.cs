@@ -11,6 +11,72 @@ namespace ReportApp;
 /// </summary>
 public static class SelfTest
 {
+    /// <summary>
+    /// 只测一条连接串通不通：ReportBox.exe --testconn="Oracle|User Id=..;Password=..;Data Source=host:1521/svc"
+    /// 现场排查"连不上"时先跑这个，能省掉一半扯皮。
+    /// </summary>
+    public static int Conn(string spec)
+    {
+        var log = new StringBuilder();
+        int code = 0;
+        try
+        {
+            var i = spec.IndexOf('|');
+            if (i <= 0) throw new BusinessException("格式应为 --testconn=\"类型|连接串\"");
+
+            var provider = spec[..i].Trim();
+            var conn = spec[(i + 1)..].Trim();
+            var store = new ReportStore(AppEnv.Config);
+            var src = new DataSourceDef { Name = "临时测试", Provider = provider, ConnectionString = conn };
+
+            log.AppendLine($"类型: {DbProviders.Label(provider)}");
+            log.AppendLine($"连接: {src.MaskedConnection}");
+
+            var r = store.TestSource(src);
+            log.AppendLine((r.Ok ? "结果: 通  " : "结果: 不通  ") + r.Message);
+            if (r.Ok)
+            {
+                var reader = new SchemaReader();
+                var tables = reader.Tables(src);
+                log.AppendLine($"表数量: {tables.Count}");
+                foreach (var t in tables.Take(15))
+                {
+                    var cols = reader.Columns(src, t.Name);
+                    log.AppendLine($"  {t.Name}（{cols.Count} 列：" + string.Join(", ", cols.Take(10)) + "）");
+                }
+
+                // 连上只是第一步，能不能出报表才是现场真正关心的
+                var profile = ProfileGuesser.Guess(src, reader, src.Name + " 库结构", "conn-test");
+                var entities = profile.Entities.Where(e => !string.IsNullOrWhiteSpace(e.Table))
+                    .Select(e => LogicalModel.Get(e.Entity)?.Label + " -> " + e.QualifiedTable + $"（{e.Fields.Count} 字段）");
+                log.AppendLine("识别: " + string.Join("，", entities));
+
+                var tpl = TemplateLibrary.All().First(t => t.Code == "tpl-doctor-workload");
+                var missing = new List<string>();
+                var sql = SemanticCompiler.Compile(tpl.SqlText, profile, missing);
+                if (missing.Count > 0) log.AppendLine("缺少标准字段: " + string.Join("，", missing));
+                log.AppendLine("试跑模板: " + tpl.Name);
+                log.AppendLine(sql);
+
+                var res = new ReportExecutor().Execute(src, sql, new Dictionary<string, string?>(), tpl.Params);
+                log.AppendLine($"执行: {res.Rows.Count} 行 / {res.Columns.Count} 列 / {res.ElapsedMs} ms");
+                foreach (var row in res.Rows.Take(3))
+                    log.AppendLine("  " + string.Join(" | ", row.Select(x => x?.ToString() ?? "")));
+                if (res.Rows.Count == 0) log.AppendLine("  （0 行不代表失败，可能是时间范围内确实没数据）");
+            }
+            code = r.Ok ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            log.AppendLine("结果: 出错");
+            log.AppendLine(ex.ToString());
+            code = 1;
+        }
+
+        try { File.WriteAllText(Path.Combine(AppEnv.DataDir, "testconn.log"), log.ToString()); } catch { }
+        return code;
+    }
+
     public static async Task<int> RunAsync()
     {
         var log = new StringBuilder();

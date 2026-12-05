@@ -79,6 +79,28 @@
 
 ---
 
+## 连一个真实的库
+
+右上角数据源旁边的 **＋**，填四样东西：名字、类型、连接串，然后点「测试连接」——不通就不让存，避免攒一堆连不上的数据源。
+
+![连库与出表](docs/images/oracle-desktop.png)
+
+保存后程序自动认一次结构，之后直接说话就能出报表。上图这一屏是连本机 Oracle 11g R2 跑出来的：4 张表、识别出 `RISDEMO.EXAM` / `RISDEMO.REPORT`、4 行结果、4 ms。
+
+Oracle、SQL Server、MySQL、PostgreSQL、SQLite 都走同一套代码，连接串示例在对话框里直接给了。
+
+如果现场连不上，先在命令行跑一句，比在界面上试快：
+
+```bash
+ReportBox.exe --testconn="Oracle|User Id=ris;Password=***;Data Source=10.0.0.5:1521/orcl"
+```
+
+它会依次输出：连接是否通 → 扫到多少张表 → 各表字段 → 识别出的检查表/报告表 → 拿第一张模板试跑几行。结果写在 `%AppData%\ReportBox\testconn.log`。
+
+> 真机验证时踩到一个坑，顺手记下来：Oracle 的绑定变量名不能用保留字，SQL 里写 `:from` / `:to` 直接 `ORA-01745`。现在 Oracle 的参数统一加 `p_` 前缀，其他库不受影响。
+
+---
+
 ## 快速开始
 
 **方式一：产出单文件 exe**
@@ -131,7 +153,8 @@ ReportBox.exe --selftest
 两个可以复核的点：
 
 - 「平均出报告分钟」用报告提交时间减对应检查时间算，和库里原始 `WriteMinutes` 逐条对账，**0 条不一致**；
-- 全新机器、删掉配置目录后重跑自检，能自己建库、自己认结构、直接出表，**开箱即用**。
+- 全新机器、删掉配置目录后重跑自检，能自己建库、自己认结构、直接出表，**开箱即用**；
+- 换到真实的 Oracle 11g（完全不同的表名字段名），点一次「库结构」自动识别出 `EXAM` / `REPORT`，同一句话直接出 4 行结果，**4 ms**——这就是"换厂商不重做报表"的实际效果。
 
 ---
 
@@ -145,13 +168,17 @@ reportbox/
 ├── Controllers/      网页版 MVC 控制器
 ├── Views/ wwwroot/   网页版页面
 └── docs/
-    ├── images/       README 截图
-    └── web-version.md  早期网页版说明
+    ├── images/                    README 截图
+    ├── oracle-1-create-user.sql   在 Oracle 里造一套测试库（可选）
+    ├── oracle-2-create-tables.sql
+    └── web-version.md             早期网页版说明
 ```
+
+`docs/oracle-*.sql` 是两个小脚本，用来在 Oracle 里建一个 `risdemo` 用户和一套"厂商风格"的 RIS 表（表名大写、字段带下划线、布尔用 CHAR(1)），专门验证自动识别不是只对演示库有效。没有 Oracle 环境可以忽略。
 
 `desktop/reportapp.csproj` 通过 `<Compile Include="..\Models\*.cs" />` 直接引用共享数据层——同一个文件既被 exe 编译，也被网页版编译，不存在两套实现走偏的问题。
 
-支持的数据源：SQL Server、Oracle、MySQL、PostgreSQL、SQLite。连接串加密存在本机，不上传。
+支持的数据源：SQL Server、Oracle、MySQL、PostgreSQL、SQLite。连接串存在本机 `%AppData%\ReportBox\reportbox.db`（SQLite 明文，尚未加密），不会联网上传；正式部署建议给一个只读账号。
 
 ---
 
