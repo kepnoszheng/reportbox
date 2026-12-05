@@ -81,9 +81,18 @@
 
 ## 快速开始
 
-**方式一：直接用 exe**
+**方式一：产出单文件 exe**
 
-从 Releases 下载 `ReportBox.exe`，双击。单文件、自带 .NET 运行时，目标机器不需要装任何环境。
+仓库不放 80 MB 的二进制，自己打一个：
+
+```bash
+cd reportbox/desktop
+dotnet publish -c Release -r win-x64 --self-contained true \
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+  -p:EnableCompressionInSingleFile=true
+```
+
+产物在 `desktop/bin/Release/net10.0-windows/win-x64/publish/ReportBox.exe`，单个文件 80 MB，自带 .NET 运行时，目标机器不需要装任何环境，直接双击。
 
 首次启动会自己在 `%AppData%\ReportBox\` 建元数据库，并生成一个 320 条检查 / 300 份报告的演示库，打开就能点。
 
