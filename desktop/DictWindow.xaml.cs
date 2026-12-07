@@ -48,12 +48,36 @@ public partial class DictWindow : Window
         var dlg = new OpenFileDialog
         {
             Title = "选择数据字典文件",
-            Filter = "文本/表格 (*.txt;*.csv)|*.txt;*.csv|所有文件 (*.*)|*.*"
+            Filter = "数据字典 (*.txt;*.csv;*.docx;*.xlsx)|*.txt;*.csv;*.docx;*.xlsx|" +
+                     "Word 文档 (*.docx)|*.docx|Excel 工作簿 (*.xlsx)|*.xlsx|" +
+                     "文本 / CSV (*.txt;*.csv)|*.txt;*.csv|所有文件 (*.*)|*.*"
         };
         if (dlg.ShowDialog() != true) return;
 
         try
         {
+            if (OfficeDictText.CanRead(dlg.FileName))
+            {
+                // Word / Excel 先把表格抽成文本，人看得见、也还能手改
+                var extracted = OfficeDictText.Extract(dlg.FileName);
+                if (string.IsNullOrWhiteSpace(extracted))
+                    throw new InvalidOperationException("这个文件里没找到表格。如果字典是图片或扫描件，得先转成文字。");
+                SourceBox.Text = extracted;
+                ShowResult(DictParser.ParseDetailed(extracted));
+                if (string.IsNullOrWhiteSpace(NameBox.Text) || NameBox.Text.StartsWith("数据字典 "))
+                    NameBox.Text = Path.GetFileNameWithoutExtension(dlg.FileName);
+                return;
+            }
+
+            if (dlg.FileName.EndsWith(".doc", StringComparison.OrdinalIgnoreCase)
+                || dlg.FileName.EndsWith(".xls", StringComparison.OrdinalIgnoreCase))
+            {
+                MessageBox.Show(this,
+                    "这是老格式（.doc / .xls），读不了。\n请在 Office 里「另存为」.docx 或 .xlsx 再导。",
+                    "提示");
+                return;
+            }
+
             var text = ReadTextSmart(dlg.FileName);
             var isCsv = dlg.FileName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase);
             SourceBox.Text = isCsv ? "(CSV 文件，直接点解析)" : text;

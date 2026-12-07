@@ -25,6 +25,15 @@ public partial class App : Application
             return;
         }
 
+        // 试一份字典文件能不能读：--dictfile="路径"
+        var dictFile = e.Args.FirstOrDefault(a => a.StartsWith("--dictfile=", StringComparison.OrdinalIgnoreCase));
+        if (dictFile != null)
+        {
+            var path = dictFile["--dictfile=".Length..].Trim('"');
+            Task.Run(() => Environment.Exit(SelfTest.DictFile(path)));
+            return;
+        }
+
         // 拿字典试本地模型：--aidict="字典文本.txt"
         var aiDict = e.Args.FirstOrDefault(a => a.StartsWith("--aidict=", StringComparison.OrdinalIgnoreCase));
         if (aiDict != null)

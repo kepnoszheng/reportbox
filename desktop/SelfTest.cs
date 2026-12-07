@@ -1,5 +1,7 @@
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using System.Xml.Linq;
 using ReportBox.Models;
 using ReportBox.Services;
 
@@ -12,6 +14,47 @@ namespace ReportApp;
 /// </summary>
 public static class SelfTest
 {
+    /// <summary>
+    /// 试一份字典文件（txt / csv / docx / xlsx）：ReportBox.exe --dictfile="路径"
+    /// 只走抽取 + 解析，不连库不调模型，用来确认"这个文件能不能读"。
+    /// </summary>
+    public static int DictFile(string path)
+    {
+        var log = new StringBuilder();
+        log.AppendLine($"文件: {path} ({new FileInfo(path).Length / 1024} KB)");
+        try
+        {
+            string text;
+            if (OfficeDictText.CanRead(path))
+            {
+                text = OfficeDictText.Extract(path);
+                log.AppendLine($"抽取: {text.Length} 字 / {text.Split('\n').Count(l => l.Trim().Length > 0)} 行");
+            }
+            else
+            {
+                text = File.ReadAllText(path, Encoding.UTF8);
+                log.AppendLine($"读取: {text.Length} 字");
+            }
+
+            var res = DictParser.ParseDetailed(text);
+            log.AppendLine($"表: {res.Tables.Count} 张 / 字段: {res.ColumnCount} 个 / 识别到表头={res.HeaderFound}");
+            foreach (var t in res.Tables)
+            {
+                log.AppendLine($"  {t.Name}" + (t.Comment.Length > 0 ? $"（{t.Comment}）" : "") +  $" {t.Columns.Count} 字段");
+                foreach (var c in t.Columns.Take(4))
+                    log.AppendLine($"      {c.Name} {c.Type}" + (c.Comment.Length > 0 ? $"  // {c.Comment}" : ""));
+            }
+            foreach (var w in res.Warnings) log.AppendLine("  提醒: " + w);
+        }
+        catch (Exception ex)
+        {
+            log.AppendLine("失败: " + ex.Message);
+        }
+
+        try { File.WriteAllText(Path.Combine(AppEnv.DataDir, "dictfile.log"), log.ToString()); } catch { }
+        return 0;
+    }
+
     /// <summary>
     /// 拿一份数据字典试本地模型：ReportBox.exe --aidict="字典文本.txt"
     /// 走的是和界面里「导入字典 → 模型识别」完全一样的那条路，只是不弹窗。
@@ -457,6 +500,21 @@ NO.	字段名	数据类型	长度	整数位	小数位	允许空值	备注
                 TemplateLibrary.All().First(t => t.Code == "tpl-doctor-workload").SqlText, aiProfile, new List<string>());
             L($"模型映射出SQL: 含BB_TEST_REPORT={aiSql.Contains("BB_TEST_REPORT")} 含ZA={aiSql.Contains("ZA")}");
 
+            // Word / Excel 里直接导入：现场造一个 docx 和一个 xlsx，验抽取 + 解析
+            var docxPath = Path.Combine(AppEnv.DataDir, "selftest-dict.docx");
+            WriteTestDocx(docxPath);
+            var docxRes = DictParser.ParseDetailed(OfficeDictText.Extract(docxPath));
+            var dt = docxRes.Tables.FirstOrDefault();
+            L($"Word 字典: {docxRes.Tables.Count} 张 / {dt?.Name}（{dt?.Comment}）{dt?.Columns.Count} 字段；" +
+              $"{dt?.Columns.FirstOrDefault()?.Name}「{dt?.Columns.FirstOrDefault()?.Comment}」");
+
+            var xlsxPath = Path.Combine(AppEnv.DataDir, "selftest-dict.xlsx");
+            WriteTestXlsx(xlsxPath);
+            var xlsxRes = DictParser.ParseDetailed(OfficeDictText.Extract(xlsxPath));
+            var xt = xlsxRes.Tables.FirstOrDefault();
+            L($"Excel 字典: {xlsxRes.Tables.Count} 张 / {xt?.Name}（{xt?.Comment}）{xt?.Columns.Count} 字段；" +
+              $"{xt?.Columns.FirstOrDefault()?.Name}「{xt?.Columns.FirstOrDefault()?.Comment}」");
+
             // 勾选过滤：表没勾就不参与识别，也不该进上下文
             var gatedTables = DictParser.Parse(dictText2);
             gatedTables.ForEach(t => t.Enabled = false);
@@ -505,5 +563,67 @@ NO.	字段名	数据类型	长度	整数位	小数位	允许空值	备注
 
         try { File.WriteAllText(Path.Combine(AppEnv.DataDir, "selftest.log"), log.ToString()); } catch { }
         return code;
+    }
+
+    // ── 造两个最小的 Office 文件（不依赖装 Office，zip 里塞 XML 就行）──
+
+    private static void WriteTestDocx(string path)
+    {
+        const string w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+        static string P(string t) => $"<w:p><w:r><w:t xml:space=\"preserve\">{t}</w:t></w:r></w:p>";
+        static string Row(params string[] cells) =>
+            "<w:tr>" + string.Concat(cells.Select(c => "<w:tc>" + P(c) + "</w:tc>")) + "</w:tr>";
+
+        var body = P("1.30 放射报告表 ICNRIS_REPORT")
+                   + "<w:tbl>"
+                   + Row("NO.", "字段名", "数据类型", "长度", "允许空值", "备注")
+                   + Row("1", "CBGYSXM", "VARCHAR2", "50", "Y", "报告医生姓名")
+                   + Row("2", "DBGSJ", "DATE", "", "Y", "报告时间")
+                   + Row("3", "IXGCS", "NUMBER", "22", "Y", "修改次数")
+                   + "</w:tbl>"
+                   + P("逻辑名：放射报告表　　物理名：ICNRIS_REPORT");
+
+        var xml = $"<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document {w}><w:body>{body}</w:body></w:document>";
+
+        if (File.Exists(path)) File.Delete(path);
+        using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+        using var s = zip.CreateEntry("word/document.xml").Open();
+        using var w2 = new StreamWriter(s, new UTF8Encoding(false));
+        w2.Write(xml);
+    }
+
+    private static void WriteTestXlsx(string path)
+    {
+        const string ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        var shared = new[] { "NO.", "字段名", "数据类型", "备注", "1", "IEXAM_IID", "NUMBER", "检查ID", "2", "CACCNO", "VARCHAR2", "检查号" };
+        var sst = $"<?xml version=\"1.0\" encoding=\"UTF-8\"?><sst xmlns=\"{ns}\">"
+                  + string.Concat(shared.Select(x => $"<si><t>{x}</t></si>")) + "</sst>";
+
+        var rows = new[] { new[] { 0, 1, 2, 3 }, new[] { 4, 5, 6, 7 }, new[] { 8, 9, 10, 11 } };
+        var sb = new StringBuilder($"<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"{ns}\"><sheetData>");
+        for (int r = 0; r < rows.Length; r++)
+        {
+            sb.Append($"<row r=\"{r + 1}\">");
+            for (int c = 0; c < rows[r].Length; c++)
+                sb.Append($"<c r=\"{(char)('A' + c)}{r + 1}\" t=\"s\"><v>{rows[r][c]}</v></c>");
+            sb.Append("</row>");
+        }
+        sb.Append("</sheetData></worksheet>");
+
+        var wb = $"<?xml version=\"1.0\" encoding=\"UTF-8\"?><workbook xmlns=\"{ns}\" " +
+                 "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">" +
+                 "<sheets><sheet name=\"1.31 放射检查表 ICNRIS_EXAM\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>";
+
+        if (File.Exists(path)) File.Delete(path);
+        using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+        void Put(string name, string xml)
+        {
+            using var s = zip.CreateEntry(name).Open();
+            using var w2 = new StreamWriter(s, new UTF8Encoding(false));
+            w2.Write(xml);
+        }
+        Put("xl/workbook.xml", wb);
+        Put("xl/sharedStrings.xml", sst);
+        Put("xl/worksheets/sheet1.xml", sb.ToString());
     }
 }

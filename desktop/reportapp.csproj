@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ReportBox</AssemblyName>
     <RootNamespace>ReportApp</RootNamespace>
-    <Version>2.6.0</Version>
+    <Version>2.6.1</Version>
     <Product>ReportBox 报表工具</Product>
   </PropertyGroup>
 
