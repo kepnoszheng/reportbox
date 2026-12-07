@@ -366,6 +366,24 @@ VARCHAR2
             L($"一格一行: {ft?.Name}（{ft?.Comment}）{ft?.Columns.Count} 字段；" +
               $"{ft?.Columns[1].Name} {ft?.Columns[1].Type}「{ft?.Columns[1].Comment}」；判定={flat.CellPerLine}");
 
+            // 模型那条路：用一段假的模型回复验"校验 + 落地"（不需要真模型）
+            // 里面故意塞一个不存在的列 NOT_EXIST，必须被丢掉
+            var fakeReply = """
+            ```json
+            {"entities":[{"entity":"report","table":"BB_TEST_REPORT",
+              "fields":{"author_name":"ZA","report_time":"ZB","auditor_name":"NOT_EXIST"}}]}
+            ```
+            """;
+            var aiNotes = new List<string>();
+            var aiProfile = DictAiMapper.ApplyJson(fakeReply, DictParser.Parse(dictText2), null, aiNotes);
+            var airep = aiProfile.Entity("report");
+            L($"模型映射: {airep?.Table} 报告医生={airep?.Fields.GetValueOrDefault("author_name")} " +
+              $"编的列={airep?.Fields.GetValueOrDefault("auditor_name") ?? "(已丢弃)"}");
+            L($"  校验提示: {string.Join(" / ", aiNotes)}");
+            var aiSql = SemanticCompiler.Compile(
+                TemplateLibrary.All().First(t => t.Code == "tpl-doctor-workload").SqlText, aiProfile, new List<string>());
+            L($"模型映射出SQL: 含BB_TEST_REPORT={aiSql.Contains("BB_TEST_REPORT")} 含ZA={aiSql.Contains("ZA")}");
+
             L("结果: 通过");
         }
         catch (Exception ex)

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -347,20 +348,41 @@ public partial class MainWindow : Window
         var src = CurrentSource();
         if (src == null) return;
 
-        if (MessageBox.Show(this,
-                "现在就用这份字典识别表结构吗？\n会覆盖当前数据源现有的字段对照（SQL 不受影响）。",
-                "识别确认", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        var ask = AppEnv.Ai.Ready
+            ? "现在用这份字典识别表结构吗？\n\n「是」= 让本地模型判断（中文备注理解得更好）\n「否」= 用规则识别（拼音 + 中文备注打分，不调模型）"
+            : "现在用这份字典识别表结构吗？\n没配 AI 接口，走规则识别（拼音 + 中文备注打分）。";
+        var answer = MessageBox.Show(this, ask, "识别方式", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+        if (answer == MessageBoxResult.Cancel) return;
 
-        RecognizeFromDict(src, d);
+        var useAi = AppEnv.Ai.Ready && answer == MessageBoxResult.Yes;
+        _ = RecognizeFromDictAsync(src, d, useAi);
     }
 
-    /// <summary>不连库，只拿字典里的表名/字段/中文备注去猜映射。</summary>
-    private void RecognizeFromDict(DataSourceDef src, SchemaDict dict)
+    /// <summary>
+    /// 不连库，只拿字典识别映射：先跑规则（一定有的兜底），再让模型把不准的改过来。
+    /// </summary>
+    private async Task RecognizeFromDictAsync(DataSourceDef src, SchemaDict dict, bool useAi)
     {
         try
         {
+            MetaText.Text = "正在按字典识别…";
+            AddChat("ReportBox", "开始按字典识别表结构" + (useAi ? "（模型 + 规则）" : "（规则）") + "…", false);
+
+            // 规则打底：模型失败或没配模型，至少有一套能用的映射
             var reader = new DictSchemaReader(dict.Tables);
-            var profile = ProfileGuesser.Guess(src, reader, src.Name + " 库结构（字典）", "profile-" + src.Id);
+            var ruleProfile = ProfileGuesser.Guess(src, reader, src.Name + " 库结构（字典）", "profile-" + src.Id);
+
+            var profile = ruleProfile;
+            var notes = new List<string>();
+            var fromAi = false;
+
+            if (useAi)
+            {
+                var ai = await DictAiMapper.MapAsync(src, dict.Tables, ruleProfile);
+                profile = ai.Profile ?? ruleProfile;
+                fromAi = ai.FromAi;
+                notes.AddRange(ai.Notes);
+            }
 
             var old = _mappings.All().FirstOrDefault(p => p.SourceId == src.Id);
             if (old != null)
@@ -373,10 +395,15 @@ public partial class MainWindow : Window
             var mapped = profile.Entities.Where(x => !string.IsNullOrWhiteSpace(x.Table))
                 .Select(x => LogicalModel.Get(x.Entity)?.Label + " → " + x.QualifiedTable);
             var count = profile.Progress();
-            AddChat("ReportBox",
-                "按字典认出来了：" + string.Join("，", mapped) +
-                $"\n字段对照 {count.Mapped}/{count.Total}。可以直接提需求出 SQL 了。", false);
-            MetaText.Text = $"已用字典识别：{string.Join(" / ", mapped)}";
+
+            var sb = new StringBuilder();
+            sb.Append(fromAi ? "模型认完了：" : "按字典认出来了：");
+            sb.Append(mapped.Any() ? string.Join("，", mapped) : "（没认出主表）");
+            sb.Append($"\n字段对照 {count.Mapped}/{count.Total}。");
+            foreach (var n in notes.Take(4)) sb.Append("\n· ").Append(n);
+
+            AddChat("ReportBox", sb.ToString(), false);
+            MetaText.Text = $"已按字典识别（{(fromAi ? "模型" : "规则")}）：{count.Mapped}/{count.Total} 个字段对上";
         }
         catch (Exception ex)
         {

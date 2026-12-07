@@ -54,7 +54,7 @@ public class AiService
 
         try
         {
-            var content = await ChatAsync(system, question, ct);
+            var content = await Chat(system, question, ct);
             var sql = CleanSql(content);
             SqlSafety.Validate(sql);
             return new AiAnswer
@@ -74,7 +74,11 @@ public class AiService
         }
     }
 
-    private async Task<string> ChatAsync(string system, string user, CancellationToken ct)
+    /// <summary>对外暴露的通用调用：给「用模型读字典」这类任务复用。</summary>
+    public static Task<string> ChatTextAsync(string system, string user, CancellationToken ct = default)
+        => Chat(system, user, ct);
+
+    private static async Task<string> Chat(string system, string user, CancellationToken ct)
     {
         var s = AppEnv.Ai;
         var body = new
@@ -89,7 +93,8 @@ public class AiService
         };
 
         using var req = new HttpRequestMessage(HttpMethod.Post, s.BaseUrl.TrimEnd('/') + "/chat/completions");
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", s.ApiKey);
+        if (!string.IsNullOrWhiteSpace(s.ApiKey))
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", s.ApiKey);
         req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
 
         using var resp = await Http.SendAsync(req, ct);

@@ -60,5 +60,8 @@ public class AiSettings
     public string ApiKey { get; set; } = "";
     public string Model { get; set; } = "deepseek-chat";
 
-    public bool Ready => !string.IsNullOrWhiteSpace(ApiKey) && !string.IsNullOrWhiteSpace(BaseUrl);
+    /// <summary>本地 ollama 不需要 key，地址是本机就算就绪。</summary>
+    public bool IsLocal => BaseUrl.Contains("127.0.0.1") || BaseUrl.Contains("localhost");
+
+    public bool Ready => !string.IsNullOrWhiteSpace(BaseUrl) && (IsLocal || !string.IsNullOrWhiteSpace(ApiKey));
 }
