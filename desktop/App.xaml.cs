@@ -25,6 +25,15 @@ public partial class App : Application
             return;
         }
 
+        // 拿字典试本地模型：--aidict="字典文本.txt"
+        var aiDict = e.Args.FirstOrDefault(a => a.StartsWith("--aidict=", StringComparison.OrdinalIgnoreCase));
+        if (aiDict != null)
+        {
+            var path = aiDict["--aidict=".Length..].Trim('"');
+            Task.Run(() => Environment.Exit(SelfTest.DictAi(path)));
+            return;
+        }
+
         // 自检模式：不弹窗，跑完自己退出（现场验收和自动化测试用）
         if (e.Args.Any(a => a.Equals("--selftest", StringComparison.OrdinalIgnoreCase)))
         {

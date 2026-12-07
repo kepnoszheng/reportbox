@@ -207,10 +207,13 @@ public static class ProfileGuesser
                 new[] { "NAME", "USER_NAME", "DOCTOR_NAME", "STAFF_NAME" }, ref aliasSeq);
 
             // 派生字段：把各家不同的存法抹平成统一口径
-            var posCol = FindCol(cols, "POSITIVE_FLAG", "IS_POSITIVE", "POSITIVE", "ISPOS", "RESULT_FLAG", "POS_FLAG");
+            // 物理列名常常没有意义（CYXBZ 这种），所以名字找不到时按中文备注再找一遍
+            var posCol = FindCol(cols, "POSITIVE_FLAG", "IS_POSITIVE", "POSITIVE", "ISPOS", "RESULT_FLAG", "POS_FLAG")
+                         ?? FindColByComment(cols, c => ColComment(table, c), "阳性");
             if (posCol != null) em.Fields["positive_flag"] = Dialects.FlagFrom("{{t}}." + posCol, "positive");
 
-            var emgCol = FindCol(cols, "IS_EMERGENCY", "EMERGENCY_FLAG", "EMERGENCY", "IS_EMERG", "EMERG_FLAG", "ISJZ");
+            var emgCol = FindCol(cols, "IS_EMERGENCY", "EMERGENCY_FLAG", "EMERGENCY", "IS_EMERG", "EMERG_FLAG", "ISJZ")
+                         ?? FindColByComment(cols, c => ColComment(table, c), "急诊");
             if (emgCol != null) em.Fields["emergency_flag"] = Dialects.FlagFrom("{{t}}." + emgCol, "emergency");
 
             var ageCol = em.Fields.GetValueOrDefault("age");
@@ -232,7 +235,7 @@ public static class ProfileGuesser
             profile.Entities.Add(em);
         }
 
-        CrossFill(profile, Cols, tables);
+        CrossFill(profile, Cols, tables, ColComment);
         return profile;
     }
 
@@ -241,7 +244,7 @@ public static class ProfileGuesser
     /// 一张报表只能 FROM 一张主表，所以缺的那边用子查询补上 —— 实施不用自己写 join。
     /// </summary>
     private static void CrossFill(MappingProfile p, Func<SchemaReader.TableInfo, List<string>> Cols,
-        List<SchemaReader.TableInfo> tables)
+        List<SchemaReader.TableInfo> tables, Func<SchemaReader.TableInfo, string, string?>? Comment = null)
     {
         var exam = p.Entity("exam");
         var rep = p.Entity("report");
@@ -262,6 +265,8 @@ public static class ProfileGuesser
         if (!exam.Fields.ContainsKey("positive_flag"))
         {
             var posCol = FindCol(repCols, "POSITIVE_FLAG", "IS_POSITIVE", "POSITIVE", "ISPOS", "RESULT_FLAG", "POS_FLAG");
+            if (posCol == null && Comment != null)
+                posCol = FindColByComment(repCols, c => Comment(new SchemaReader.TableInfo(rep.Schema, rep.Table), c), "阳性");
             if (posCol != null)
                 exam.Fields["positive_flag"] =
                     $"(SELECT MAX({Dialects.FlagFrom("lk." + posCol, "positive")}) FROM {qRep} lk WHERE lk.{repFk} = {{{{t}}}}.{examId})";
@@ -427,6 +432,29 @@ public static class ProfileGuesser
 
     /// <summary>列名归一化：医院库里 PATIENT_NAME / PatientName / PATIENTNAME 都当同一个。</summary>
     private static string Norm(string s) => s.Replace("_", "").ToUpperInvariant();
+
+    /// <summary>
+    /// 按中文备注找列。字典里物理列名常常是 CYXBZ 这种看不出意思的，只能靠备注认。
+    /// 优先整格就是关键词的，其次包含关键词的（并要求备注里有"标记/标志"之类，避免把"阳性率"当成标记列）。
+    /// </summary>
+    public static string? FindColByComment(List<string> cols, Func<string, string?> comment, params string[] words)
+    {
+        foreach (var w in words)
+        {
+            var exact = cols.FirstOrDefault(c => (comment(c) ?? "").Trim().StartsWith(w, StringComparison.Ordinal));
+            if (exact != null) return exact;
+        }
+        foreach (var w in words)
+        {
+            var part = cols.FirstOrDefault(c =>
+            {
+                var t = comment(c) ?? "";
+                return t.Contains(w) && (t.Contains("标记") || t.Contains("标志") || t.Contains("是否") || t.Contains("标识"));
+            });
+            if (part != null) return part;
+        }
+        return null;
+    }
 
     /// <summary>猜"某字段要关联另一张表取名字"，例如申请科室、报告医生。</summary>
     private static void GuessLookup(SchemaReader reader, List<SchemaReader.TableInfo> tables, DataSourceDef src,

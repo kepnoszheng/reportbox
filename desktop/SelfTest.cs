@@ -13,6 +13,56 @@ namespace ReportApp;
 public static class SelfTest
 {
     /// <summary>
+    /// 拿一份数据字典试本地模型：ReportBox.exe --aidict="字典文本.txt"
+    /// 走的是和界面里「导入字典 → 模型识别」完全一样的那条路，只是不弹窗。
+    /// </summary>
+    public static int DictAi(string path)
+    {
+        var log = new StringBuilder();
+        try
+        {
+            var text = File.ReadAllText(path, Encoding.UTF8);
+            var parsed = DictParser.ParseDetailed(text);
+            log.AppendLine($"字典: {parsed.Tables.Count} 张表 / {parsed.ColumnCount} 个字段");
+            foreach (var w in parsed.Warnings) log.AppendLine("  提醒: " + w);
+
+            var src = new DataSourceDef { Provider = DbProviders.Oracle, Name = "字典测试" };
+            var reader = new DictSchemaReader(parsed.Tables);
+            var rule = ProfileGuesser.Guess(src, reader, "AI 字典测试", "ai-dict");
+            var (rm, rt) = rule.Progress();
+            log.AppendLine($"规则识别: {rm}/{rt}");
+            log.AppendLine($"AI 配置: {AppEnv.Ai.BaseUrl} / {AppEnv.Ai.Model} / 就绪={AppEnv.Ai.Ready}");
+            log.AppendLine($"候选表: {string.Join("、", DictAiMapper.PickTables(parsed.Tables).Select(t => t.Name))}");
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var ai = DictAiMapper.MapAsync(src, parsed.Tables, rule).GetAwaiter().GetResult();
+            sw.Stop();
+
+            log.AppendLine($"模型返回: {sw.Elapsed.TotalSeconds:F1} 秒，走的是模型={ai.FromAi}");
+            foreach (var n in ai.Notes) log.AppendLine("  · " + n);
+
+            var profile = ai.Profile ?? rule;
+            var (m, t) = profile.Progress();
+            log.AppendLine($"最终映射: {m}/{t}");
+            foreach (var e in profile.Entities.Where(x => !string.IsNullOrWhiteSpace(x.Table)))
+                log.AppendLine($"  {e.Entity} -> {e.Table}: " +
+                               string.Join(", ", e.Fields.Select(kv => kv.Key + "=" + kv.Value.Replace("{{t}}.", ""))));
+
+            var sql = SemanticCompiler.Compile(
+                TemplateLibrary.All().First(x => x.Code == "tpl-doctor-workload").SqlText, profile, new List<string>());
+            log.AppendLine("编译出的 SQL:");
+            log.AppendLine(sql);
+        }
+        catch (Exception ex)
+        {
+            log.AppendLine("失败: " + ex.Message);
+        }
+
+        try { File.WriteAllText(Path.Combine(AppEnv.DataDir, "aidict.log"), log.ToString()); } catch { }
+        return 0;
+    }
+
+    /// <summary>
     /// 只测一条连接串通不通：ReportBox.exe --testconn="Oracle|User Id=..;Password=..;Data Source=host:1521/svc"
     /// 现场排查"连不上"时先跑这个，能省掉一半扯皮。
     /// </summary>

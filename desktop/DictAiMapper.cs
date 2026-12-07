@@ -174,7 +174,7 @@ public static class DictAiMapper
             return profile;
         }
 
-        int applied = 0, dropped = 0;
+        int applied = 0, dropped = 0, lowConf = 0;
         foreach (var (entityKey, tableName, fields) in items)
         {
             var def = LogicalModel.Get(entityKey);
@@ -203,13 +203,113 @@ public static class DictAiMapper
                 var f = def.Fields.FirstOrDefault(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
                 var real = table.Columns.FirstOrDefault(c => string.Equals(c.Name, col, StringComparison.OrdinalIgnoreCase));
                 if (f == null || real == null) { dropped++; continue; }
+
+                // 派生字段（阳性标记/时长/月份）不能直接指一列，那样 SUM 出来是错的，只能由代码生成表达式
+                if (f.Derived) { lowConf++; continue; }
+
+                // 备注和这个标准字段对不上，就不信模型这一条 —— 宁可空着，不能让报表数字错
+                if (!Confident(f, real)) { lowConf++; continue; }
+
                 em.Fields[f.Key] = "{{t}}." + real.Name;
                 applied++;
             }
         }
 
-        notes.Add($"模型给出 {applied} 条字段对照" + (dropped > 0 ? $"，丢弃 {dropped} 条（表或列不在字典里）" : "") + "。");
+        notes.Add($"模型给出 {applied} 条字段对照" +
+                  (dropped > 0 ? $"，丢弃 {dropped} 条（表或列不在字典里）" : "") +
+                  (lowConf > 0 ? $"，另有 {lowConf} 条因备注对不上没采纳" : "") + "。");
+
+        Cleanup(profile, baseProfile, candidates, notes);
         return profile;
+    }
+
+    /// <summary>
+    /// 模型给的这条对照靠不靠得住：备注里得能找到这个标准字段的中文名，或者找到它的常见英文列名。
+    /// 没有备注的列无从核对，只好信它。
+    /// </summary>
+    private static bool Confident(LogicalField f, DictColumn col)
+    {
+        var c = (col.Comment ?? "").Trim();
+        if (c.Length == 0) return true;
+        if (f.Label.Length >= 2 && c.Contains(f.Label)) return true;
+
+        foreach (var s in f.Synonyms)
+        {
+            if (s.Length < 3) continue;
+            if (c.Contains(s, StringComparison.OrdinalIgnoreCase)) return true;
+            if (col.Name.Contains(s, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 模型常犯两个错：一列塞给好几个标准字段、该填的字段空着。
+    /// 这里收拾一下：撞车的按中文备注留一个；空着的用规则识别的结果补上。
+    /// </summary>
+    private static void Cleanup(MappingProfile profile, MappingProfile? baseProfile,
+        List<DictTable> candidates, List<string> notes)
+    {
+        int conflicts = 0, filled = 0;
+
+        foreach (var em in profile.Entities)
+        {
+            var table = FindTable(candidates, em.Table);
+            if (table == null) continue;
+
+            // ① 同一列被多个标准字段占用：留备注最对得上的那个
+            var groups = em.Fields.GroupBy(kv => kv.Value, StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() > 1)
+                .ToList();
+
+            foreach (var g in groups)
+            {
+                var colName = g.Key.Replace("{{t}}.", "");
+                var col = table.Columns.FirstOrDefault(c => string.Equals(c.Name, colName, StringComparison.OrdinalIgnoreCase));
+                var comment = col?.Comment ?? "";
+
+                var best = g.FirstOrDefault(kv =>
+                {
+                    var f = LogicalModel.Field(em.Entity, kv.Key);
+                    return f != null && comment.Length > 0 && comment.Contains(f.Label);
+                });
+
+                // 备注里一个都对不上就别硬留一个，空着比填错强
+                foreach (var kv in g.ToList())
+                {
+                    if (best.Key != null && kv.Key == best.Key) continue;
+                    em.Fields.Remove(kv.Key);
+                    conflicts++;
+                }
+            }
+
+            // ② 模型没填的，回退到规则识别的结果
+            var baseEm = baseProfile?.Entity(em.Entity);
+            if (baseEm == null) continue;
+            foreach (var f in LogicalModel.Get(em.Entity)?.Fields ?? new List<LogicalField>())
+            {
+                if (!string.IsNullOrWhiteSpace(em.Fields.GetValueOrDefault(f.Key))) continue;
+                var b = baseEm.Fields.GetValueOrDefault(f.Key);
+                if (!string.IsNullOrWhiteSpace(b))
+                {
+                    em.Fields[f.Key] = b;
+                    filled++;
+                }
+            }
+        }
+
+        // ③ 模型彻底没给的表（规则认出来了），整张补回去
+        if (baseProfile != null)
+        {
+            foreach (var be in baseProfile.Entities.Where(x => !string.IsNullOrWhiteSpace(x.Table)))
+            {
+                if (profile.Entities.Any(x => x.Entity == be.Entity && !string.IsNullOrWhiteSpace(x.Table))) continue;
+                profile.Entities.Add(be);
+                notes.Add($"模型没给 {be.Entity}，沿用规则识别的 {be.QualifiedTable}。");
+            }
+        }
+
+        if (conflicts > 0) notes.Add($"同一列被重复占用，已按中文备注取舍 {conflicts} 条。");
+        if (filled > 0) notes.Add($"模型漏掉的 {filled} 个字段用规则结果补上。");
     }
 
     private static (string Entity, string Table, Dictionary<string, string> Fields) ReadItem(JsonElement e)

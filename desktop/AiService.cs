@@ -25,7 +25,8 @@ public class AiAnswer
 /// </summary>
 public class AiService
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(90) };
+    // 本地模型（7B 在 CPU 上跑）第一次要加载权重，首问可能要两三分钟，所以给足超时
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(600) };
 
     public async Task<AiAnswer> AskAsync(string question, DataSourceDef src, SchemaReader reader,
         MappingProfile? profile, CancellationToken ct = default)
