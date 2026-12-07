@@ -44,7 +44,9 @@ public class ReportExecutor
                     // 避免 Oracle 把字符串按 NLS_DATE_FORMAT 隐式转换导致"少一天"。
                     var endOfDay = name.StartsWith("to", StringComparison.OrdinalIgnoreCase)
                                    || name.StartsWith("end", StringComparison.OrdinalIgnoreCase)
-                                   || name.StartsWith("until", StringComparison.OrdinalIgnoreCase);
+                                   || name.StartsWith("until", StringComparison.OrdinalIgnoreCase)
+                                   || name.EndsWith("_to", StringComparison.OrdinalIgnoreCase)
+                                   || name.EndsWith("_end", StringComparison.OrdinalIgnoreCase);
                     if (src.Provider == DbProviders.Sqlite)
                         val = endOfDay ? dt.ToString("yyyy-MM-dd") + " 23:59:59" : dt.ToString("yyyy-MM-dd");
                     else

@@ -224,8 +224,8 @@ public static class SelfTest
             var seg = rest.Split('|');
             var conn = seg[0].Trim();
             var raw = new Dictionary<string, string?>();
-            if (seg.Length >= 3) raw["from"] = seg[1].Trim();
-            if (seg.Length >= 4) raw["to"] = seg[2].Trim();
+            if (seg.Length >= 3) raw["date_from"] = seg[1].Trim();
+            if (seg.Length >= 4) raw["date_to"] = seg[2].Trim();
             var store = new ReportStore(AppEnv.Config);
             var src = new DataSourceDef { Name = "临时测试", Provider = provider, ConnectionString = conn };
 
@@ -265,7 +265,7 @@ public static class SelfTest
                     // 目的是证明"这个库确实能出报表"，而不是"这个月没病人"
                     log.AppendLine("  （本月范围无数据，按全时段重跑）");
                     res = new ReportExecutor().Execute(src, sql,
-                        new Dictionary<string, string?> { ["from"] = "1900-01-01", ["to"] = "2200-12-31" }, tpl.Params);
+                        new Dictionary<string, string?> { ["date_from"] = "1900-01-01", ["date_to"] = "2200-12-31" }, tpl.Params);
                 }
                 log.AppendLine($"执行: {res.Rows.Count} 行 / {res.Columns.Count} 列 / {res.ElapsedMs} ms");
                 foreach (var row in res.Rows.Take(5))
@@ -403,8 +403,8 @@ public static class SelfTest
             var exec = new ReportExecutor();
             var ps = new List<ReportParam>
             {
-                new() { Name = "from", Label = "开始日期", Type = "date", Default = "-30" },
-                new() { Name = "to", Label = "结束日期", Type = "date", Default = "today" }
+                new() { Name = "date_from", Label = "开始日期", Type = "date", Default = "-30" },
+                new() { Name = "date_to", Label = "结束日期", Type = "date", Default = "today" }
             };
             var result = exec.Execute(src, answer.Sql, new Dictionary<string, string?>(), ps);
             L($"执行: {result.Rows.Count} 行 / {result.Columns.Count} 列 / {result.ElapsedMs} ms");

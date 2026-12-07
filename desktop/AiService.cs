@@ -82,7 +82,8 @@ public class AiService
             硬性要求：
             1. 只输出 SQL 本身，不要 markdown 代码块，不要解释。
             2. 只能是单条 SELECT（可用 WITH），绝不能有 INSERT/UPDATE/DELETE/DDL。
-            3. 日期范围用命名参数 @from 和 @to，不要写死日期。
+            3. 日期范围用命名参数 @date_from 和 @date_to，不要写死日期。
+               （别用 @from —— FROM 是保留字，Oracle 里 :from 会报 ORA-01745）
             4. 结果列用中文别名，医生要直接看得懂。
             5. 比率类用 ROUND(..., 1)，别输出一长串小数。
             6. 表名只能用上面给出的表，一字不差照抄；不要自己换一张"看起来更对"的表。
@@ -92,7 +93,7 @@ public class AiService
         try
         {
             var content = await Chat(system, question, ct);
-            var sql = SqlPortable.ToBindStyle(CleanSql(content), dialect);
+            var sql = SqlPortable.ToBindStyle(SqlPortable.NormalizeParamNames(CleanSql(content)), dialect);
             SqlSafety.Validate(sql);
             return new AiAnswer
             {
@@ -382,15 +383,16 @@ public class AiService
             ? $"匹配到模板「{tpl.Name}」，但这些字段还没对上：{string.Join("、", missing)}。" +
               "报表能出，缺的那几列会是空的。想补上就重新导入一次字典（会自动补，不用手填）。"
             : $"{prefix}「{tpl.Name}」生成。表名和列名来自数据字典识别结果，不是模型猜的。";
+        explain += "\n要贴到 PL/SQL Developer 之类的地方跑，点「复制可执行 SQL」——它会把 :date_from / :date_to 换成 TO_DATE('...') 的日期。";
 
         // "4月的""上个月""今年"这类说法直接从需求里认，省得人再去点日期
         var raw = new Dictionary<string, string?>();
         var range = ParseRange(question);
         if (range.HasValue)
         {
-            raw["from"] = range.Value.From.ToString("yyyy-MM-dd");
-            raw["to"] = range.Value.To.ToString("yyyy-MM-dd");
-            explain += $"（统计区间：{raw["from"]} ~ {raw["to"]}）";
+            raw["date_from"] = range.Value.From.ToString("yyyy-MM-dd");
+            raw["date_to"] = range.Value.To.ToString("yyyy-MM-dd");
+            explain += $"（统计区间：{raw["date_from"]} ~ {raw["date_to"]}）";
         }
 
         return new AiAnswer { Sql = sql, Explain = explain, FromAi = false, Tables = tables, Raw = raw };

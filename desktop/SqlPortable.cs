@@ -14,7 +14,15 @@ namespace ReportApp;
 public static class SqlPortable
 {
     /// <summary>
-    /// 按目标库统一参数占位：Oracle 用 :from，其余用 @from。
+    /// 参数叫 from / to 会踩 Oracle 的保留字：`:from` 直接 ORA-01745 无效的主机/绑定变量名。
+    /// 统一改成 date_from / date_to，模型偶尔还是吐 @from，这里顺手纠回来。
+    /// </summary>
+    public static string NormalizeParamNames(string sql)
+        => Regex.Replace(sql, @"([@:])(from|to)\b", m => m.Groups[1].Value + "date_" + m.Groups[2].Value.ToLowerInvariant(),
+            RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// 按目标库统一参数占位：Oracle 用 :date_from，其余用 @date_from。
     /// 这样界面里那段 SQL 复制出去就是能跑的（PL/SQL Developer 会弹框让填绑定变量）。
     /// </summary>
     public static string ToBindStyle(string sql, string provider)

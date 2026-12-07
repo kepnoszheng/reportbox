@@ -12,8 +12,8 @@ public static class TemplateLibrary
 {
     private static List<ReportParam> DateRange() => new()
     {
-        new() { Name = "from", Label = "开始日期", Type = "date", Default = "-30" },
-        new() { Name = "to", Label = "结束日期", Type = "date", Default = "today" }
+        new() { Name = "date_from", Label = "开始日期", Type = "date", Default = "-30" },
+        new() { Name = "date_to", Label = "结束日期", Type = "date", Default = "today" }
     };
 
     public static List<ReportTemplate> All() => new()
@@ -34,7 +34,7 @@ public static class TemplateLibrary
                        ROUND(AVG({report.tat_minutes}), 1)             AS 平均出报告分钟,
                        SUM({report.modify_count})                      AS 退改次数
                 FROM {report}
-                WHERE {report.report_time} >= @from AND {report.report_time} <= @to
+                WHERE {report.report_time} >= @date_from AND {report.report_time} <= @date_to
                 GROUP BY {report.author_name}
                 ORDER BY 报告数 DESC
                 """
@@ -51,7 +51,7 @@ public static class TemplateLibrary
                        COUNT(*)                       AS 审核数,
                        SUM({report.modify_count})     AS 退改次数
                 FROM {report}
-                WHERE {report.audit_time} >= @from AND {report.audit_time} <= @to
+                WHERE {report.audit_time} >= @date_from AND {report.audit_time} <= @date_to
                 GROUP BY {report.auditor_name}
                 ORDER BY 审核数 DESC
                 """
@@ -69,7 +69,7 @@ public static class TemplateLibrary
                        SUM({report.positive_flag})       AS 阳性数,
                        ROUND(AVG({report.tat_minutes}), 1) AS 平均出报告分钟
                 FROM {report}
-                WHERE {report.report_time} >= @from AND {report.report_time} <= @to
+                WHERE {report.report_time} >= @date_from AND {report.report_time} <= @date_to
                 GROUP BY {report.report_dept}
                 ORDER BY 报告数 DESC
                 """
@@ -87,7 +87,7 @@ public static class TemplateLibrary
                        SUM({exam.emergency_flag})                               AS 急诊数,
                        ROUND(100.0 * SUM({exam.emergency_flag}) / COUNT(*), 1)  AS 急诊占比
                 FROM {exam}
-                WHERE {exam.exam_time} >= @from AND {exam.exam_time} <= @to
+                WHERE {exam.exam_time} >= @date_from AND {exam.exam_time} <= @date_to
                 GROUP BY {exam.apply_dept}
                 ORDER BY 开单量 DESC
                 """
@@ -105,7 +105,7 @@ public static class TemplateLibrary
                        SUM({exam.positive_flag})                                 AS 阳性数,
                        ROUND(100.0 * SUM({exam.positive_flag}) / COUNT(*), 1)    AS 阳性率
                 FROM {exam}
-                WHERE {exam.exam_time} >= @from AND {exam.exam_time} <= @to
+                WHERE {exam.exam_time} >= @date_from AND {exam.exam_time} <= @date_to
                 GROUP BY {exam.modality}
                 ORDER BY 检查量 DESC
                 """
@@ -121,7 +121,7 @@ public static class TemplateLibrary
                 SELECT {exam.month_key}  AS 月份,
                        COUNT(*)          AS 检查量
                 FROM {exam}
-                WHERE {exam.exam_time} >= @from AND {exam.exam_time} <= @to
+                WHERE {exam.exam_time} >= @date_from AND {exam.exam_time} <= @date_to
                 GROUP BY {exam.month_key}
                 ORDER BY 月份
                 """
@@ -137,7 +137,7 @@ public static class TemplateLibrary
                 SELECT {exam.day_key}  AS 日期,
                        COUNT(*)        AS 检查量
                 FROM {exam}
-                WHERE {exam.exam_time} >= @from AND {exam.exam_time} <= @to
+                WHERE {exam.exam_time} >= @date_from AND {exam.exam_time} <= @date_to
                 GROUP BY {exam.day_key}
                 ORDER BY 日期
                 """
@@ -155,7 +155,7 @@ public static class TemplateLibrary
                        ROUND(AVG(CASE WHEN {report.emergency_flag} = 1 THEN {report.tat_minutes} END), 1) AS 急诊平均分钟,
                        SUM(CASE WHEN {report.emergency_flag} = 1 AND {report.tat_minutes} > 60 THEN 1 ELSE 0 END) AS 超60分钟数
                 FROM {report}
-                WHERE {report.report_time} >= @from AND {report.report_time} <= @to
+                WHERE {report.report_time} >= @date_from AND {report.report_time} <= @date_to
                 GROUP BY {report.modality}
                 ORDER BY 急诊量 DESC
                 """
@@ -175,7 +175,7 @@ public static class TemplateLibrary
                        {report.exam_no}        AS 检查号,
                        {report.tat_minutes}    AS 出报告分钟
                 FROM {report}
-                WHERE {report.report_time} >= @from AND {report.report_time} <= @to
+                WHERE {report.report_time} >= @date_from AND {report.report_time} <= @date_to
                   AND {report.tat_minutes} > 60
                 ORDER BY 出报告分钟 DESC
                 """
@@ -193,7 +193,7 @@ public static class TemplateLibrary
                        SUM({report.modify_count}) AS 退改次数,
                        ROUND(1.0 * SUM({report.modify_count}) / COUNT(*), 2) AS 人均退改
                 FROM {report}
-                WHERE {report.report_time} >= @from AND {report.report_time} <= @to
+                WHERE {report.report_time} >= @date_from AND {report.report_time} <= @date_to
                 GROUP BY {report.author_name}
                 ORDER BY 退改次数 DESC
                 """
@@ -209,7 +209,7 @@ public static class TemplateLibrary
                 SELECT {exam.age_group}  AS 年龄段,
                        COUNT(*)          AS 检查量
                 FROM {exam}
-                WHERE {exam.exam_time} >= @from AND {exam.exam_time} <= @to
+                WHERE {exam.exam_time} >= @date_from AND {exam.exam_time} <= @date_to
                 GROUP BY {exam.age_group}
                 ORDER BY 检查量 DESC
                 """
@@ -231,7 +231,7 @@ public static class TemplateLibrary
                        {report.report_time}    AS 报告时间,
                        {report.audit_time}     AS 审核时间
                 FROM {report}
-                WHERE {report.report_time} >= @from AND {report.report_time} <= @to
+                WHERE {report.report_time} >= @date_from AND {report.report_time} <= @date_to
                 ORDER BY 报告时间 DESC
                 """
         }

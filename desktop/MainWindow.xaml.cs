@@ -277,7 +277,8 @@ public partial class MainWindow : Window
             if (d.Type == "date")
             {
                 var lower = d.Name.ToLowerInvariant();
-                var isEnd = lower.StartsWith("to") || lower.StartsWith("end") || lower.StartsWith("until");
+                var isEnd = lower.StartsWith("to") || lower.StartsWith("end") || lower.StartsWith("until")
+                            || lower.EndsWith("_to") || lower.EndsWith("to") || lower.EndsWith("_end");
                 var dp = new DatePicker
                 {
                     Width = 132,
@@ -409,7 +410,8 @@ public partial class MainWindow : Window
             var lower = name.ToLowerInvariant();
             var isDate = lower.Contains("date") || lower.StartsWith("from") || lower.StartsWith("to")
                          || lower.StartsWith("end") || lower.StartsWith("start");
-            var isEnd = lower.StartsWith("to") || lower.StartsWith("end");
+            var isEnd = lower.StartsWith("to") || lower.StartsWith("end")
+                        || lower.EndsWith("_to") || lower.EndsWith("_end");
             list.Add(new ReportParam
             {
                 Name = name,
