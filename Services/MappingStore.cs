@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using ReportBox.Models;
 
@@ -209,7 +210,8 @@ public static class ProfileGuesser
             // 派生字段：把各家不同的存法抹平成统一口径
             // 物理列名常常没有意义（CYXBZ 这种），所以名字找不到时按中文备注再找一遍
             var posCol = FindCol(cols, "POSITIVE_FLAG", "IS_POSITIVE", "POSITIVE", "ISPOS", "RESULT_FLAG", "POS_FLAG")
-                         ?? FindColByComment(cols, c => ColComment(table, c), "阳性");
+                         // 医院字典里这一列常写"阴阳性"，三个字里没有"阳性"这个词，得单独认
+                         ?? FindColByComment(cols, c => ColComment(table, c), "阳性", "阴阳");
             if (posCol != null) em.Fields["positive_flag"] = Dialects.FlagFrom("{{t}}." + posCol, "positive");
 
             var emgCol = FindCol(cols, "IS_EMERGENCY", "EMERGENCY_FLAG", "EMERGENCY", "IS_EMERG", "EMERG_FLAG", "ISJZ")
@@ -275,6 +277,18 @@ public static class ProfileGuesser
         void Fill(string field, string expr)
         {
             if (!rep.Fields.ContainsKey(field)) rep.Fields[field] = expr;
+        }
+
+        // 反过来也一样：超声这套库把"阴阳性"放在检查表，报告表里没有。
+        // 报告工作量报表要按报告算阳性率，那就从检查表那边取回来。
+        if (!rep.Fields.ContainsKey("positive_flag") && exam.Fields.TryGetValue("positive_flag", out var examPos))
+        {
+            var posCol = FindCol(examCols, "POSITIVE_FLAG", "IS_POSITIVE", "POSITIVE", "ISPOS", "RESULT_FLAG", "POS_FLAG");
+            if (posCol == null && Comment != null)
+                posCol = FindColByComment(examCols, c => Comment(new SchemaReader.TableInfo(exam.Schema, exam.Table), c), "阳性", "阴阳");
+            if (posCol != null && !string.IsNullOrWhiteSpace(examPos))
+                Fill("positive_flag",
+                    $"(SELECT MAX({Dialects.FlagFrom("lk." + posCol, "positive")}) FROM {qExam} lk WHERE lk.{examId} = {{{{t}}}}.{repFk})");
         }
 
         var modCol = BestCol(examCols, LogicalModel.Field("exam", "modality")!);
@@ -422,9 +436,15 @@ public static class ProfileGuesser
             var exact = cols.FirstOrDefault(c => Norm(c) == Norm(k));
             if (exact != null) return exact;
         }
+        // 第二遍按"整段相同或结尾相同"找：CHIS_JZH 这种名字里恰好含着 ISJZ，
+        // 按包含关系会误判成急诊标志；但 CHIS_ID / IID 确实是以 ID 结尾的，要认。
         foreach (var k in keys)
         {
-            var part = cols.FirstOrDefault(c => Norm(c).Contains(Norm(k)));
+            var kn = Norm(k);
+            var part = cols.FirstOrDefault(c =>
+                Norm(c).EndsWith(kn, StringComparison.Ordinal) ||
+                c.Split(new[] { '_', '.' }, StringSplitOptions.RemoveEmptyEntries)
+                 .Any(t => Norm(t) == kn));
             if (part != null) return part;
         }
         return null;
@@ -450,6 +470,19 @@ public static class ProfileGuesser
             {
                 var t = comment(c) ?? "";
                 return t.Contains(w) && (t.Contains("标记") || t.Contains("标志") || t.Contains("是否") || t.Contains("标识"));
+            });
+            if (part != null) return part;
+        }
+
+        // 第三遍放宽松一点：备注就是"阴阳性""急诊类别"这种短词的也算。
+        // 但要排掉"阳性率""阳性数"这类统计列，否则上报的是比率不是标记。
+        foreach (var w in words)
+        {
+            var part = cols.FirstOrDefault(c =>
+            {
+                var t = (comment(c) ?? "").Trim();
+                if (!t.Contains(w)) return false;
+                return !Regex.IsMatch(t, "率|比例|占比|次数|总数|数量|时间");
             });
             if (part != null) return part;
         }

@@ -43,6 +43,18 @@ public partial class App : Application
             return;
         }
 
+        // 拿字典试"一句话 → SQL"：--askdict="字典文件|问题"
+        var askDict = e.Args.FirstOrDefault(a => a.StartsWith("--askdict=", StringComparison.OrdinalIgnoreCase));
+        if (askDict != null)
+        {
+            var spec = askDict["--askdict=".Length..].Trim('"');
+            var bar = spec.LastIndexOf('|');
+            var path = bar > 1 ? spec[..bar] : spec;
+            var question = bar > 1 ? spec[(bar + 1)..] : "上个月超声报告医生的工作量";
+            Task.Run(() => Environment.Exit(SelfTest.AskDict(path, question)));
+            return;
+        }
+
         // 自检模式：不弹窗，跑完自己退出（现场验收和自动化测试用）
         if (e.Args.Any(a => a.Equals("--selftest", StringComparison.OrdinalIgnoreCase)))
         {

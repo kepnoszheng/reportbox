@@ -33,6 +33,15 @@ public class AiService
     {
         var (schema, tables) = SchemaContext.Build(src, reader, profile, question);
 
+        // 先看内置模板能不能直接对上。对得上就用模板编译：
+        // 表名、列名都来自字典识别结果，是确定的；让模型自由发挥反而会挑错表。
+        var (tplCode, strong) = MatchTemplate(question);
+        if (profile != null && strong)
+        {
+            var compiled = Compile(question, profile, tables);
+            if (compiled != null) return compiled;
+        }
+
         if (!AppEnv.Ai.Ready)
             return Fallback(question, profile, src.Provider, tables);
 
@@ -51,6 +60,8 @@ public class AiService
             3. 日期范围用命名参数 @from 和 @to，不要写死日期。
             4. 结果列用中文别名，医生要直接看得懂。
             5. 比率类用 ROUND(..., 1)，别输出一长串小数。
+            6. 表名只能用上面给出的表，一字不差照抄；不要自己换一张"看起来更对"的表。
+               给了"已认好的字段"的，优先直接用那几列，别去猜别的列名。
             """;
 
         try
@@ -290,23 +301,52 @@ public class AiService
     /// <summary>没有 AI 时的兜底：按关键词挑一张内置模板，用当前库结构翻译成 SQL。</summary>
     private AiAnswer Fallback(string question, MappingProfile? profile, string provider, List<string> tables)
     {
-        var list = TemplateLibrary.All();
-        string code =
-            question.Contains("退改") || question.Contains("修改次数") ? "tpl-modify-rank"
-            : question.Contains("超时") ? "tpl-overtime-detail"
-            : question.Contains("急诊") ? "tpl-emergency-tat"
-            : question.Contains("阳性率") && (question.Contains("设备") || question.Contains("机器")) ? "tpl-modality-volume"
-            : question.Contains("科室") && (question.Contains("开单") || question.Contains("申请")) ? "tpl-dept-volume"
-            : question.Contains("科室") ? "tpl-dept-report"
-            : question.Contains("趋势") || question.Contains("每月") || question.Contains("按月") ? "tpl-monthly-trend"
-            : question.Contains("每天") || question.Contains("每日") || question.Contains("按天") ? "tpl-daily-volume"
-            : question.Contains("年龄") ? "tpl-age-dist"
-            : question.Contains("审核") ? "tpl-auditor-workload"
-            : question.Contains("工作量") || question.Contains("医生") ? "tpl-doctor-workload"
-            : "tpl-report-detail";
+        var (code, _) = MatchTemplate(question);
+        var tpl = TemplateLibrary.All().First(t => t.Code == code);
+        return BuildFromTemplate(question, profile, tpl, tables, "未配置 AI 接口，");
+    }
 
-        var tpl = list.First(t => t.Code == code);
+    /// <summary>
+    /// 需求里有没有明确命中某个报表口径。命中了就按模板编译，不必让模型临场发挥。
+    /// 第二个返回值是"有多确定"：只有默认兜底模板算不确定。
+    /// </summary>
+    private static (string Code, bool Strong) MatchTemplate(string question)
+    {
+        if (question.Contains("退改") || question.Contains("修改次数")) return ("tpl-modify-rank", true);
+        if (question.Contains("超时")) return ("tpl-overtime-detail", true);
+        if (question.Contains("急诊")) return ("tpl-emergency-tat", true);
+        if (question.Contains("阳性率") && (question.Contains("设备") || question.Contains("机器"))) return ("tpl-modality-volume", true);
+        if (question.Contains("科室") && (question.Contains("开单") || question.Contains("申请"))) return ("tpl-dept-volume", true);
+        if (question.Contains("科室")) return ("tpl-dept-report", true);
+        if (question.Contains("趋势") || question.Contains("每月") || question.Contains("按月")) return ("tpl-monthly-trend", true);
+        if (question.Contains("每天") || question.Contains("每日") || question.Contains("按天")) return ("tpl-daily-volume", true);
+        if (question.Contains("年龄")) return ("tpl-age-dist", true);
+        if (question.Contains("审核")) return ("tpl-auditor-workload", true);
+        if (question.Contains("工作量") || question.Contains("医生")) return ("tpl-doctor-workload", true);
+        if (question.Contains("报告")) return ("tpl-report-detail", true);
+        return ("tpl-report-detail", false);
+    }
 
+    /// <summary>
+    /// 按模板编译出一条 SQL。缺个别列也照编——编译器会把缺的列留空，报表照样能出，
+    /// 总比让模型自由发挥挑错表强。缺了什么会写在说明里。
+    /// </summary>
+    private static AiAnswer? Compile(string question, MappingProfile profile, List<string> tables)
+    {
+        var (code, _) = MatchTemplate(question);
+        var tpl = TemplateLibrary.All().FirstOrDefault(t => t.Code == code);
+        if (tpl == null) return null;
+
+        // 连实体主表都没认出来的，编出来是空壳，交回给模型
+        var hasTable = profile.Entities.Any(e => !string.IsNullOrWhiteSpace(e.Table));
+        if (!hasTable) return null;
+
+        return BuildFromTemplate(question, profile, tpl, tables, "按模板");
+    }
+
+    private static AiAnswer BuildFromTemplate(string question, MappingProfile? profile,
+        ReportTemplate tpl, List<string> tables, string prefix)
+    {
         var missing = new List<string>();
         var sql = profile == null
             ? "-- 还没识别这个库的结构，请先点右上角「库结构」识别一次\n-- 下面是你现在库里的表：\n-- " +
@@ -315,7 +355,7 @@ public class AiService
 
         var explain = missing.Count > 0
             ? $"匹配到模板「{tpl.Name}」，但这些字段还没对上：{string.Join("、", missing)}。"
-            : $"未配置 AI 接口，已按关键词匹配模板「{tpl.Name}」。在「AI 设置」里填上 key，就能直接用自然语言提需求。";
+            : $"{prefix}「{tpl.Name}」生成。表名和列名来自数据字典识别结果，不是模型猜的。";
 
         // "4月的""上个月""今年"这类说法直接从需求里认，省得人再去点日期
         var raw = new Dictionary<string, string?>();

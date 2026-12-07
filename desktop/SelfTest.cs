@@ -76,6 +76,57 @@ public static class SelfTest
     /// 拿一份数据字典试本地模型：ReportBox.exe --aidict="字典文本.txt"
     /// 走的是和界面里「导入字典 → 模型识别」完全一样的那条路，只是不弹窗。
     /// </summary>
+    /// <summary>
+    /// 拿字典试整条链路：一句话 → 给模型看的表结构 → 生成的 SQL。
+    /// ReportBox.exe --askdict="字典文件|上个月超声报告医生的工作量"
+    /// </summary>
+    public static int AskDict(string path, string question)
+    {
+        var log = new StringBuilder();
+        try
+        {
+            var text = Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase)
+                ? File.ReadAllText(path, Encoding.UTF8)
+                : DictFileText.Extract(path, out var kind);
+            var parsed = DictParser.ParseDetailed(text);
+            var src = new DataSourceDef { Provider = DbProviders.Oracle, Name = "字典测试" };
+            var reader = new DictSchemaReader(parsed.Tables);
+            var rule = ProfileGuesser.Guess(src, reader, "AI 字典测试", "ai-dict");
+
+            var (ctx, tables) = SchemaContext.Build(src, reader, rule, question);
+            log.AppendLine($"问题: {question}");
+
+            // 模板能不能直接编译出完整 SQL（缺哪个字段一眼看到）
+            foreach (var em in rule.Entities.Where(e => !string.IsNullOrWhiteSpace(e.Table)))
+                log.AppendLine($"识别: {em.Entity} -> {em.Table} | " +
+                               string.Join(", ", em.Fields.Select(kv => kv.Key + "=" + kv.Value.Replace("{{t}}.", ""))));
+            var miss = new List<string>();
+            var tplSql = SemanticCompiler.Compile(
+                TemplateLibrary.All().First(x => x.Code == "tpl-doctor-workload").SqlText, rule, miss);
+            log.AppendLine($"模板编译缺失字段: {(miss.Count == 0 ? "无" : string.Join("、", miss))}");
+            if (miss.Count == 0) { log.AppendLine("— 模板编译的 SQL —"); log.AppendLine(tplSql); }
+
+            log.AppendLine($"给模型的表: {string.Join("、", tables)}");
+            log.AppendLine("— 提示词里的库结构 —");
+            log.AppendLine(ctx);
+            log.AppendLine($"长度: {ctx.Length} 字");
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var answer = new AiService().AskAsync(question, src, reader, rule).GetAwaiter().GetResult();
+            sw.Stop();
+            log.AppendLine($"生成: 来自AI={answer.FromAi} 用时={sw.Elapsed.TotalSeconds:F1}秒 ({AiService.LastUsage})");
+            log.AppendLine("— SQL —");
+            log.AppendLine(answer.Sql);
+        }
+        catch (Exception ex)
+        {
+            log.AppendLine("失败: " + ex);
+        }
+
+        try { File.WriteAllText(Path.Combine(AppEnv.DataDir, "askdict.log"), log.ToString()); } catch { }
+        return 0;
+    }
+
     public static int DictAi(string path)
     {
         var log = new StringBuilder();
