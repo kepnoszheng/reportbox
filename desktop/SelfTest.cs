@@ -366,6 +366,29 @@ VARCHAR2
             L($"一格一行: {ft?.Name}（{ft?.Comment}）{ft?.Columns.Count} 字段；" +
               $"{ft?.Columns[1].Name} {ft?.Columns[1].Type}「{ft?.Columns[1].Comment}」；判定={flat.CellPerLine}");
 
+            // 真实文档里的另一种版式：标题行写「1.24 超声检查部位表 ICNRIS_UIS_EXAM_BW」，
+            // 表头少一列（没有缺省值），备注里还有折行
+            var realText = """
+1.24 超声检查部位表 ICNRIS_UIS_EXAM_BW
+NO.	字段名	数据类型	长度	整数位	小数位	允许空值	备注
+1	IID	NUMBER	22	20	0	N	主键iid
+2	CBWBM	VARCHAR2	30			N	部位编码
+3	CBWBM_PID	VARCHAR2	30			N	部位编码父节点
+4	CWMC	VARCHAR2	100			Y	部位名称
+5	CHISBWBM	VARCHAR2	30			Y	His 部位编码
+6	CHISBWMC	VARCHAR2	100			Y	His 部位名称
+7	CBZ	VARCHAR2	500			Y	部位
+8	IEXAMBG_IID	NUMBER	22	20	0	Y	
+9	IEXAM_IID	NUMBER	22	20	0	N	
+10	IEXAMPART_IID	NUMBER	22	20	0	Y	部位iid
+11	IPRICE	NUMBER	22	10	2	Y	价格
+""";
+            var real = DictParser.ParseDetailed(realText);
+            var rt = real.Tables.FirstOrDefault();
+            L($"标题里带表名/少一列: {rt?.Name}（{rt?.Comment}）{rt?.Columns.Count} 字段；" +
+              $"{rt?.Columns[0].Name} {rt?.Columns[0].Type}「{rt?.Columns[0].Comment}」；" +
+              $"{rt?.Columns[10].Name} {rt?.Columns[10].Type}「{rt?.Columns[10].Comment}」");
+
             // 模型那条路：用一段假的模型回复验"校验 + 落地"（不需要真模型）
             // 里面故意塞一个不存在的列 NOT_EXIST，必须被丢掉
             var fakeReply = """

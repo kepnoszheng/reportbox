@@ -74,6 +74,12 @@ public static class DictParser
         @"^\s*(逻辑名|表名|物理名|表中文名|表英文名|表逻辑名|中文表名)\s*[:：]\s*(.+)$",
         RegexOptions.IgnoreCase);
 
+    /// <summary>混在中文标题里的表名。</summary>
+    private static readonly Regex InlineTable = new(@"([A-Z][A-Z0-9_]*_[A-Z0-9_]+)");
+
+    /// <summary>文档里的编号前缀：「1.24」「3、」「（2）」。</summary>
+    private static readonly Regex Numbering = new(@"^\s*[（(]?\d+(?:[.．]\d+)*[)）]?\s*[.．、,]?\s*");
+
     /// <summary>一个格子，以及它在原文里的行号（用来切字段行边界）。</summary>
     private readonly record struct Tok(string S, int Row);
 
@@ -146,6 +152,7 @@ public static class DictParser
     {
         Dictionary<string, int>? header = null;   // 列含义 -> 该列在整行里的下标
         DictTable? cur = null;
+        DictColumn? lastCol = null;
         string pendingTitle = "";
         string pendingLogical = "";
         int i = 0;
@@ -171,6 +178,16 @@ public static class DictParser
                     i = j;
                     continue;
                 }
+            }
+
+            // ①′ 一行里写着表名的标题：「1.24 超声检查部位表 ICNRIS_UIS_EXAM_BW」
+            if (TryInlineTitle(t, out var inlineTable, out var inlineCn))
+            {
+                cur = null;
+                pendingTitle = inlineTable;
+                pendingLogical = inlineCn;
+                i++;
+                continue;
             }
 
             // ② 表级元信息：「逻辑名 | 放射检查机房表 | 物理名 | ICNRIS_CHECKROOM」
@@ -210,16 +227,38 @@ public static class DictParser
                 var cells = Collect(tk, nameAt, rowMode);
                 if (cells.Count >= 2)
                 {
-                    cur ??= StartTable(res, cur, pendingTitle, "", "");
+                    if (cur == null || cur.Columns.Count == 0)
+                    {
+                        cur = StartTable(res, cur, pendingTitle, pendingLogical, "");
+                        pendingTitle = "";
+                        pendingLogical = "";
+                    }
                     var col = BuildColumn(cells, header);
                     if (col != null)
                     {
                         if (cur.Columns.Any(c => string.Equals(c.Name, col.Name, StringComparison.OrdinalIgnoreCase)))
                             res.Warnings.Add($"{cur.Name} 里字段 {col.Name} 出现两次，已合并（多半是跨页）。");
                         else
+                        {
                             cur.Columns.Add(col);
+                            lastCol = col;
+                        }
                     }
                     i = nameAt + cells.Count;
+                    continue;
+                }
+            }
+
+            // ⑤ 上一条字段的备注在 Word 单元格里折了行：整行没列名、没类型，只有中文
+            if (rowMode && lastCol != null)
+            {
+                var texts = SameRow(tk, i);
+                var joined = string.Join(" ", texts.Select(x => x.S)).Trim();
+                if (texts.Count <= 3 && joined.Length is > 0 and <= 40 && Cjk.IsMatch(joined)
+                    && !LooksLikeColumnName(joined) && !LooksLikeType(joined))
+                {
+                    lastCol.Comment = lastCol.Comment.Length > 0 ? lastCol.Comment + joined : joined;
+                    i += texts.Count;
                     continue;
                 }
             }
@@ -324,6 +363,36 @@ public static class DictParser
     /// <summary>像列名的词：英文标识符，至少两个字符，不是 Y/N 这种空值标记。</summary>
     private static bool LooksLikeColumnName(string s) =>
         s.Length >= 2 && Ident.IsMatch(s) && s is not ("Y" or "N" or "T" or "F" or "No" or "Yes" or "null");
+
+    /// <summary>「1.24 超声检查部位表 ICNRIS_UIS_EXAM_BW」：表名混在中文里的一行标题。</summary>
+    private static bool TryInlineTitle(string cell, out string table, out string chinese)
+    {
+        table = "";
+        chinese = "";
+        if (cell.Length < 8) return false;
+
+        var m = InlineTable.Match(cell);
+        if (!m.Success) return false;
+
+        var name = m.Groups[1].Value;
+        if (!IsTableName(name)) return false;
+
+        var rest = cell.Replace(name, "").Trim();
+        rest = Numbering.Replace(rest, "").Trim(' ', '-', '_', ':', '：', '|', '、');
+        if (rest.Length == 0) return false;          // 整格就是表名，交给 ④
+
+        table = name;
+        chinese = rest;
+        return true;
+    }
+
+    /// <summary>同一行里从 i 开始的连续格子（行结构不可信时就只给一格）。</summary>
+    private static List<Tok> SameRow(List<Tok> tk, int i)
+    {
+        var list = new List<Tok> { tk[i] };
+        for (int j = i + 1; j < tk.Count && tk[j].Row == tk[i].Row; j++) list.Add(tk[j]);
+        return list;
+    }
 
     /// <summary>表名长这样：全大写、带下划线、至少 4 个字符。字段名（IEXAM_IID 这种）也符合，所以只在"独立成行"时才当标题用。</summary>
     private static bool IsTableName(string s)
