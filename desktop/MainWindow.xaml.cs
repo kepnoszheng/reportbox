@@ -172,12 +172,144 @@ public partial class MainWindow : Window
 
     private Dictionary<string, string?> _lastRaw = new();
 
+    // ---------------- 参数条：SQL 里有 @from / @to 就自己长出来 ----------------
+
+    private readonly List<(string Name, Func<string?> Get)> _paramGetters = new();
+    private string _paramSignature = "";
+    private DatePicker? _fromPicker;
+    private DatePicker? _toPicker;
+
+    private void OnSqlChanged(object sender, TextChangedEventArgs e) => RebuildParams();
+
+    /// <summary>SQL 变了就把参数条重排；参数没变就保留已经选好的日期。</summary>
+    private void RebuildParams()
+    {
+        var defs = BuildParams(SqlBox.Text ?? "");
+        var sig = string.Join("|", defs.Select(d => d.Name + ":" + d.Type));
+        if (sig == _paramSignature) return;
+        _paramSignature = sig;
+
+        _paramGetters.Clear();
+        _fromPicker = null;
+        _toPicker = null;
+        ParamPanel.Children.Clear();
+
+        if (defs.Count == 0)
+        {
+            ParamBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+        ParamBar.Visibility = Visibility.Visible;
+
+        foreach (var d in defs)
+        {
+            var box = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 0, 14, 4),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            box.Children.Add(new TextBlock
+            {
+                Text = d.Label,
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0)
+            });
+
+            if (d.Type == "date")
+            {
+                var lower = d.Name.ToLowerInvariant();
+                var isEnd = lower.StartsWith("to") || lower.StartsWith("end") || lower.StartsWith("until");
+                var dp = new DatePicker
+                {
+                    Width = 132,
+                    FontSize = 12,
+                    SelectedDate = isEnd ? DateTime.Today : DateTime.Today.AddDays(-30)
+                };
+                if (isEnd) _toPicker = dp;
+                else _fromPicker ??= dp;
+
+                box.Children.Add(dp);
+                _paramGetters.Add((d.Name, () => dp.SelectedDate?.ToString("yyyy-MM-dd")));
+            }
+            else
+            {
+                var tb = new TextBox
+                {
+                    Width = 110,
+                    FontSize = 12,
+                    Padding = new Thickness(6, 4, 6, 4),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(0xE5, 0xE9, 0xF0))
+                };
+                box.Children.Add(tb);
+                _paramGetters.Add((d.Name, () => tb.Text.Trim().Length == 0 ? null : tb.Text.Trim()));
+            }
+
+            ParamPanel.Children.Add(box);
+        }
+
+        if (_fromPicker != null && _toPicker != null) ParamPanel.Children.Add(QuickRanges());
+    }
+
+    /// <summary>医生最爱点的四个区间，一键填好两个日期框。</summary>
+    private FrameworkElement QuickRanges()
+    {
+        var strip = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+
+        void Add(string text, Func<(DateTime From, DateTime To)> range)
+        {
+            var b = new Button
+            {
+                Content = text,
+                Padding = new Thickness(9, 3, 9, 3),
+                Margin = new Thickness(0, 0, 6, 0),
+                FontSize = 11,
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Background = new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0xE5, 0xE9, 0xF0))
+            };
+            b.Click += (_, _) =>
+            {
+                var (from, to) = range();
+                if (_fromPicker != null) _fromPicker.SelectedDate = from;
+                if (_toPicker != null) _toPicker.SelectedDate = to;
+            };
+            strip.Children.Add(b);
+        }
+
+        var today = DateTime.Today;
+        Add("本月", () => (new DateTime(today.Year, today.Month, 1), today));
+        Add("上月", () =>
+        {
+            var f = new DateTime(today.Year, today.Month, 1).AddMonths(-1);
+            return (f, f.AddMonths(1).AddDays(-1));
+        });
+        Add("近7天", () => (today.AddDays(-6), today));
+        Add("近30天", () => (today.AddDays(-29), today));
+        return strip;
+    }
+
+    /// <summary>把参数条上填的值收起来，交给执行器。</summary>
+    private void CollectParams()
+    {
+        _lastRaw = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, get) in _paramGetters)
+        {
+            var v = get();
+            if (!string.IsNullOrWhiteSpace(v)) _lastRaw[name] = v;
+        }
+    }
+
     private void RunCurrent()
     {
         var src = CurrentSource();
         var sql = SqlBox.Text.Trim();
         if (src == null) { MetaText.Text = "没有数据源"; return; }
         if (sql.Length == 0) return;
+
+        CollectParams();
 
         try
         {
