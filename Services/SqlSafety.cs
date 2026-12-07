@@ -42,12 +42,15 @@ public static class SqlSafety
         }
     }
 
-    /// <summary>抽出 @参数名，保持出现顺序去重。</summary>
+    /// <summary>
+    /// 抽出参数名，保持出现顺序去重。@from 和 :from 都认 ——
+    /// 生成的 SQL 按目标库写成 :from（Oracle），粘到 PL/SQL Developer 里能直接用。
+    /// </summary>
     public static List<string> ExtractParams(string? sql)
     {
         var list = new List<string>();
         if (string.IsNullOrWhiteSpace(sql)) return list;
-        foreach (Match m in Regex.Matches(sql, @"@([A-Za-z_][A-Za-z0-9_]*)"))
+        foreach (Match m in Regex.Matches(sql, @"[@:]([A-Za-z_][A-Za-z0-9_]*)"))
         {
             var name = m.Groups[1].Value;
             if (!list.Contains(name, StringComparer.OrdinalIgnoreCase)) list.Add(name);

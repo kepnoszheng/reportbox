@@ -20,11 +20,31 @@ public partial class DictWindow : Window
     /// <summary>导入成功后的字典，给调用方拿去做后续（猜映射、喂模型）。</summary>
     public SchemaDict? Created { get; private set; }
 
+    /// <summary>这份字典对应的数据库类型。生成 SQL 的写法（日期函数、参数占位）按它来。</summary>
+    public string Provider { get; private set; } = DbProviders.Oracle;
+
     public DictWindow(ReportStore store)
     {
         InitializeComponent();
         _store = store;
         NameBox.Text = "数据字典 " + DateTime.Now.ToString("yyyy-MM-dd");
+
+        // 医院 RIS/超声/PACS 基本都是 Oracle，默认它就少点一次
+        var items = new (string Code, string Label)[]
+        {
+            (DbProviders.Oracle, "Oracle"),
+            (DbProviders.SqlServer, "SQL Server"),
+            (DbProviders.MySql, "MySQL"),
+            (DbProviders.PostgreSql, "PostgreSQL"),
+            (DbProviders.Sqlite, "SQLite")
+        };
+        foreach (var (code, label) in items) ProviderBox.Items.Add(label);
+        ProviderBox.SelectedIndex = 0;
+        ProviderBox.SelectionChanged += (_, _) =>
+        {
+            var i = ProviderBox.SelectedIndex;
+            if (i >= 0) Provider = items[i].Code;
+        };
     }
 
     /// <summary>参与识别的表数 / 总表数。</summary>

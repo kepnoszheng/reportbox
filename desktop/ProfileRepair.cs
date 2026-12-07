@@ -23,7 +23,16 @@ public static class ProfileRepair
         if (mine.Count == 0) return false;
         if (!dict.Tables.Any(t => mine.Contains(t.Name))) return false;
 
-        var guess = ProfileGuesser.Guess(src, new DictSchemaReader(dict.Tables), profile.Name, profile.Code);
+        // 补进去的表达式要跟这套映射原来的库同一种写法，
+        // 否则 Oracle 的映射里会混进 julianday()，拿去执行必报 ORA-00936
+        var dialectSrc = new DataSourceDef
+        {
+            Id = src.Id,
+            Name = src.Name,
+            Provider = string.IsNullOrWhiteSpace(profile.Provider) ? src.Provider : profile.Provider,
+            ConnectionString = src.ConnectionString
+        };
+        var guess = ProfileGuesser.Guess(dialectSrc, new DictSchemaReader(dict.Tables), profile.Name, profile.Code);
         bool changed = false;
 
         foreach (var em in guess.Entities)

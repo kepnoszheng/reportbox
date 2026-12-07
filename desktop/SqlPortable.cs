@@ -13,9 +13,18 @@ namespace ReportApp;
 /// </summary>
 public static class SqlPortable
 {
+    /// <summary>
+    /// 按目标库统一参数占位：Oracle 用 :from，其余用 @from。
+    /// 这样界面里那段 SQL 复制出去就是能跑的（PL/SQL Developer 会弹框让填绑定变量）。
+    /// </summary>
+    public static string ToBindStyle(string sql, string provider)
+        => provider == DbProviders.Oracle
+            ? Regex.Replace(sql, @"@([A-Za-z_][A-Za-z0-9_]*)", ":$1")
+            : Regex.Replace(sql, @":([A-Za-z_][A-Za-z0-9_]*)", "@$1");
+
     public static string ToRunnable(string sql, string provider, IDictionary<string, string?> values)
     {
-        return Regex.Replace(sql, @"@([A-Za-z_][A-Za-z0-9_]*)", m =>
+        return Regex.Replace(sql, @"[@:]([A-Za-z_][A-Za-z0-9_]*)", m =>
         {
             var name = m.Groups[1].Value;
             var v = values.TryGetValue(name, out var x) ? x : null;
@@ -30,5 +39,32 @@ public static class SqlPortable
             }
             return "'" + v.Replace("'", "''") + "'";
         });
+    }
+
+    /// <summary>
+    /// 体检：这条 SQL 里有没有"别的库才有的写法"。
+    /// 映射是照着某个库认出来的，表达式在认的那天就固化了；
+    /// 如果认的时候按 SQLite、现在要拿去 Oracle 跑，julianday/strftime 必炸（ORA-00936）。
+    /// 这里只报警不改写——改表达式容易改出错数，还不如让人重新导一次字典。
+    /// </summary>
+    public static List<string> ForeignWords(string sql, string provider)
+    {
+        var bad = new List<string>();
+        void Hit(string word, string pattern, params string[] belongTo)
+        {
+            if (belongTo.Contains(provider)) return;
+            if (Regex.IsMatch(sql, pattern, RegexOptions.IgnoreCase)) bad.Add(word);
+        }
+
+        Hit("julianday()", @"julianday\s*\(", DbProviders.Sqlite);
+        Hit("strftime()", @"strftime\s*\(", DbProviders.Sqlite);
+        Hit("date()", @"\bdate\s*\(", DbProviders.Sqlite);
+        Hit("DATEDIFF()", @"\bdatediff\s*\(", DbProviders.SqlServer);
+        Hit("CONVERT()", @"\bconvert\s*\(", DbProviders.SqlServer);
+        Hit("TIMESTAMPDIFF()", @"\btimestampdiff\s*\(", DbProviders.MySql);
+        Hit("DATE_FORMAT()", @"\bdate_format\s*\(", DbProviders.MySql);
+        Hit("EXTRACT(EPOCH...)", @"extract\s*\(\s*epoch", DbProviders.PostgreSql);
+        Hit("TO_CHAR()", @"\bto_char\s*\(", DbProviders.Oracle, DbProviders.PostgreSql);
+        return bad;
     }
 }

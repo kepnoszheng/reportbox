@@ -204,7 +204,10 @@ public partial class MainWindow : Window
         var sql = SqlBox.Text ?? "";
         if (sql.Trim().Length == 0) return;
 
-        var provider = CurrentSource()?.Provider ?? DbProviders.Oracle;
+        var src = CurrentSource();
+        // 按这份映射的库类型来渲染，不是当前连着的那个：SQL 本来就是照目标库写的
+        var provider = _mappings.All().FirstOrDefault(p => p.SourceId == src?.Id)?.Provider
+                       ?? src?.Provider ?? DbProviders.Oracle;
         var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, get) in _paramGetters) values[name] = get();
 
@@ -731,22 +734,33 @@ public partial class MainWindow : Window
         if (answer == MessageBoxResult.Cancel) return;
 
         var useAi = AppEnv.Ai.Ready && answer == MessageBoxResult.Yes;
-        _ = RecognizeFromDictAsync(src, d, useAi);
+        _ = RecognizeFromDictAsync(src, d, useAi, win.Provider);
     }
 
     /// <summary>
     /// 不连库，只拿字典识别映射：先跑规则（一定有的兜底），再让模型把不准的改过来。
+    /// provider 是"这份字典属于哪种库"，生成 SQL 的写法（日期函数、参数占位）全按它来——
+    /// 不能按当前选中的数据源，那个经常还是演示库 SQLite。
     /// </summary>
-    private async Task RecognizeFromDictAsync(DataSourceDef src, SchemaDict dict, bool useAi)
+    private async Task RecognizeFromDictAsync(DataSourceDef src, SchemaDict dict, bool useAi, string? provider = null)
     {
         try
         {
             MetaText.Text = "正在按字典识别…";
             AddChat("ReportBox", "开始按字典识别表结构" + (useAi ? "（模型 + 规则）" : "（规则）") + "…", false);
 
+            // 只用来定方言：不连库，Connection 留空
+            var dialectSrc = new DataSourceDef
+            {
+                Id = src.Id,
+                Name = src.Name,
+                Provider = provider ?? src.Provider,
+                ConnectionString = src.ConnectionString
+            };
+
             // 规则打底：模型失败或没配模型，至少有一套能用的映射
             var reader = new DictSchemaReader(dict.Tables);
-            var ruleProfile = ProfileGuesser.Guess(src, reader, src.Name + " 库结构（字典）", "profile-" + src.Id);
+            var ruleProfile = ProfileGuesser.Guess(dialectSrc, reader, src.Name + " 库结构（字典）", "profile-" + src.Id);
 
             var profile = ruleProfile;
             var notes = new List<string>();
@@ -763,7 +777,7 @@ public partial class MainWindow : Window
                 timer.Start();
                 try
                 {
-                    var ai = await DictAiMapper.MapAsync(src, dict.Tables, ruleProfile);
+                    var ai = await DictAiMapper.MapAsync(dialectSrc, dict.Tables, ruleProfile);
                     profile = ai.Profile ?? ruleProfile;
                     fromAi = ai.FromAi;
                     notes.AddRange(ai.Notes);
@@ -781,6 +795,7 @@ public partial class MainWindow : Window
                 profile.Id = old.Id;
                 profile.Code = old.Code;
             }
+            profile.Provider = dialectSrc.Provider;
             _mappings.Save(profile);
 
             var mapped = profile.Entities.Where(x => !string.IsNullOrWhiteSpace(x.Table))
@@ -791,6 +806,7 @@ public partial class MainWindow : Window
             sb.Append(fromAi ? "模型认完了：" : "按字典认出来了：");
             sb.Append(mapped.Any() ? string.Join("，", mapped) : "（没认出主表）");
             sb.Append($"\n字段对照 {count.Mapped}/{count.Total}。");
+            sb.Append($"\nSQL 按 {DbProviders.Label(dialectSrc.Provider)} 写法生成。");
             foreach (var n in notes.Take(4)) sb.Append("\n· ").Append(n);
 
             AddChat("ReportBox", sb.ToString(), false);

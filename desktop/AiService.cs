@@ -31,25 +31,50 @@ public class AiService
     public async Task<AiAnswer> AskAsync(string question, DataSourceDef src, SchemaReader reader,
         MappingProfile? profile, CancellationToken ct = default)
     {
+        var answer = await AskCoreAsync(question, src, reader, profile, ct);
+
+        // 最后一道体检：SQL 里残留了别的库的写法，就在说明里挑明，
+        // 别让人复制到 PL/SQL Developer 里才发现 ORA 报错。
+        var dialect = profile?.Provider ?? src.Provider;
+        var foreign = SqlPortable.ForeignWords(answer.Sql ?? "", dialect);
+        if (foreign.Count > 0)
+            answer.Explain = $"⚠ 这条 SQL 里有 {DbProviders.Label(dialect)} 不认的写法：" +
+                             $"{string.Join("、", foreign)}。多半是这份字段对照当初按别的库认的，" +
+                             "重新导入一次字典（选对「这份字典是哪种库」）就会换成目标库的写法。\n" + answer.Explain;
+        return answer;
+    }
+
+    private async Task<AiAnswer> AskCoreAsync(string question, DataSourceDef src, SchemaReader reader,
+        MappingProfile? profile, CancellationToken ct = default)
+    {
         var (schema, tables) = SchemaContext.Build(src, reader, profile, question);
+
+        // 生成的 SQL 要拿去目标库跑，写法得按"这份映射是哪个库的"来，
+        // 不能按当前连着的那个（经常是演示库 SQLite）。
+        var dialect = profile?.Provider ?? src.Provider;
+        var mismatch = !string.Equals(dialect, src.Provider, StringComparison.OrdinalIgnoreCase);
 
         // 先看内置模板能不能直接对上。对得上就用模板编译：
         // 表名、列名都来自字典识别结果，是确定的；让模型自由发挥反而会挑错表。
         var (tplCode, strong) = MatchTemplate(question);
         if (profile != null && strong)
         {
-            var compiled = Compile(question, profile, tables);
-            if (compiled != null) return compiled;
+            var compiled = Compile(question, profile, tables, dialect);
+            if (compiled != null)
+            {
+                if (mismatch) compiled.Explain += MismatchNote(dialect, src.Provider);
+                return compiled;
+            }
         }
 
         if (!AppEnv.Ai.Ready)
-            return Fallback(question, profile, src.Provider, tables);
+            return Fallback(question, profile, dialect, tables);
 
         var system = $"""
             你是医院 RIS（放射信息系统）的报表 SQL 工程师。根据用户的一句话需求，写一条只读 SQL。
 
-            数据库类型：{DbProviders.Label(src.Provider)}
-            {SchemaContext.DialectHint(src.Provider)}
+            数据库类型：{DbProviders.Label(dialect)}
+            {SchemaContext.DialectHint(dialect)}
 
             可用表结构（只给了相关表，字段名必须来自这里，不要臆造）：
             {schema}
@@ -67,12 +92,12 @@ public class AiService
         try
         {
             var content = await Chat(system, question, ct);
-            var sql = CleanSql(content);
+            var sql = SqlPortable.ToBindStyle(CleanSql(content), dialect);
             SqlSafety.Validate(sql);
             return new AiAnswer
             {
                 Sql = sql,
-                Explain = "AI 已根据需求生成 SQL，可直接试运行。",
+                Explain = "AI 已根据需求生成 SQL，可直接试运行。" + (mismatch ? MismatchNote(dialect, src.Provider) : ""),
                 FromAi = true,
                 Tables = tables
             };
@@ -80,7 +105,7 @@ public class AiService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // AI 出错别把路堵死：退回模板匹配，并说清原因
-            var fb = Fallback(question, profile, src.Provider, tables);
+            var fb = Fallback(question, profile, dialect, tables);
             fb.Explain = "AI 调用失败（" + Short(ex.Message) + "），先按内置模板生成，可在下方改 SQL。";
             return fb;
         }
@@ -303,7 +328,7 @@ public class AiService
     {
         var (code, _) = MatchTemplate(question);
         var tpl = TemplateLibrary.All().First(t => t.Code == code);
-        return BuildFromTemplate(question, profile, tpl, tables, "未配置 AI 接口，");
+        return BuildFromTemplate(question, profile, tpl, tables, "未配置 AI 接口，", provider);
     }
 
     /// <summary>
@@ -331,7 +356,7 @@ public class AiService
     /// 按模板编译出一条 SQL。缺个别列也照编——编译器会把缺的列留空，报表照样能出，
     /// 总比让模型自由发挥挑错表强。缺了什么会写在说明里。
     /// </summary>
-    private static AiAnswer? Compile(string question, MappingProfile profile, List<string> tables)
+    private static AiAnswer? Compile(string question, MappingProfile profile, List<string> tables, string provider)
     {
         var (code, _) = MatchTemplate(question);
         var tpl = TemplateLibrary.All().FirstOrDefault(t => t.Code == code);
@@ -341,17 +366,17 @@ public class AiService
         var hasTable = profile.Entities.Any(e => !string.IsNullOrWhiteSpace(e.Table));
         if (!hasTable) return null;
 
-        return BuildFromTemplate(question, profile, tpl, tables, "按模板");
+        return BuildFromTemplate(question, profile, tpl, tables, "按模板", provider);
     }
 
     private static AiAnswer BuildFromTemplate(string question, MappingProfile? profile,
-        ReportTemplate tpl, List<string> tables, string prefix)
+        ReportTemplate tpl, List<string> tables, string prefix, string provider)
     {
         var missing = new List<string>();
         var sql = profile == null
             ? "-- 还没识别这个库的结构，请先点右上角「库结构」识别一次\n-- 下面是你现在库里的表：\n-- " +
               string.Join("\n-- ", tables)
-            : SemanticCompiler.Compile(tpl.SqlText, profile, missing);
+            : SqlPortable.ToBindStyle(SemanticCompiler.Compile(tpl.SqlText, profile, missing), provider);
 
         var explain = missing.Count > 0
             ? $"匹配到模板「{tpl.Name}」，但这些字段还没对上：{string.Join("、", missing)}。" +
@@ -370,6 +395,15 @@ public class AiService
 
         return new AiAnswer { Sql = sql, Explain = explain, FromAi = false, Tables = tables, Raw = raw };
     }
+
+    /// <summary>
+    /// 映射是一个库的、当前连的却是另一个库（常见：守着一份 Oracle 字典，数据源还停在演示库）。
+    /// 生成的 SQL 是目标库的写法，在这边试运行必然报"表不存在"。
+    /// </summary>
+    private static string MismatchNote(string dialect, string current) =>
+        $"\n注意：这份 SQL 是 {DbProviders.Label(dialect)} 的写法（映射来自那份字典），" +
+        $"而当前数据源是 {DbProviders.Label(current)}。" +
+        "直接在这儿点「试运行」会报表不存在，先点「复制可执行 SQL」拿到目标库上跑。";
 
     /// <summary>把"2024年4月""上个月""今年""昨天"认成具体日期区间。</summary>
     private static (DateTime From, DateTime To)? ParseRange(string q)
