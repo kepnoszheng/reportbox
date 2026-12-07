@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using ReportBox.Models;
 using ReportBox.Services;
 
@@ -202,10 +203,66 @@ public static class SelfTest
             var url = web.Publish("自检报表", answer.Sql, src.Id, ps);
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
             var html = await http.GetStringAsync(url);
-            L($"网页: {url}  长度={html.Length}  含表格={html.Contains("<table>")}  含标题={html.Contains("自检报表")}");
+            L($"网页: {url}  长度={html.Length}  含表格={html.Contains("<table")}  含标题={html.Contains("自检报表")}");
 
             var csv = await http.GetStringAsync(url + "/csv");
             L($"导出: {csv.Length} 字节，首行={csv.Split('\n')[0].Trim()}");
+
+            // 版式这一层单独验一次：保存报表 → 打开设计器 → 预览 → 保存版式 → 再打开看是否生效
+            var reportCode = "rpt-selftest";
+            var def = store.Get(reportCode);
+            if (def != null) store.SaveLayout(def.Id, "");   // 每次从默认版式开始，结果可比
+            if (def == null)
+            {
+                store.Save(new ReportDef
+                {
+                    Code = reportCode,
+                    Name = "版式自检报表",
+                    Category = "自检",
+                    SourceId = src.Id,
+                    SqlText = answer.Sql,
+                    ParamJson = store.ParamsJson(ps)
+                });
+                def = store.Get(reportCode);
+            }
+            L($"报表: #{def?.Id} {def?.Name}  版式={(string.IsNullOrWhiteSpace(def?.LayoutJson) ? "默认" : "已存")}");
+
+            var designUrl = $"{web.Url}/design/{def!.Id}";
+            var designHtml = await http.GetStringAsync(designUrl);
+            L($"设计器: 长度={designHtml.Length}  含列配置={designHtml.Contains("col-list")}  含预览={designHtml.Contains("id=\"pv\"")}");
+
+            var previewLayout = ReportLayout.FromResult(result, "版式自检报表");
+            previewLayout.SubTitle = "统计区间：{{from}} ~ {{to}}";
+            previewLayout.SignText = "制表人：______ 审核人：______";
+            previewLayout.SummaryLabel = "总计";
+            if (previewLayout.Columns.Count > 0) previewLayout.Columns[0].Title = "医生（改过的表头）";
+
+            var previewBody = new StringContent(JsonSerializer.Serialize(previewLayout,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web)), Encoding.UTF8);
+            var preview = await http.PostAsync($"{web.Url}/design/{def.Id}/preview", previewBody);
+            var previewHtml = await preview.Content.ReadAsStringAsync();
+            L($"预览: 状态={(int)preview.StatusCode}  含自定义表头={previewHtml.Contains("医生（改过的表头）")}  含签字栏={previewHtml.Contains("制表人")}");
+
+            var saveBody = new StringContent(JsonSerializer.Serialize(previewLayout,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web)), Encoding.UTF8);
+            var saveResp = await http.PostAsync($"{web.Url}/design/{def.Id}/save", saveBody);
+            L($"保存版式: {await saveResp.Content.ReadAsStringAsync()}");
+
+            var afterHtml = await http.GetStringAsync($"{web.Url}/r/{def.Id}");
+            L($"生效检查: 页面含自定义表头={afterHtml.Contains("医生（改过的表头）")}  含总计={afterHtml.Contains("总计")}");
+
+            var printHtml = await http.GetStringAsync($"{web.Url}/r/{def.Id}/print");
+            L($"打印页: 长度={printHtml.Length}  含@page={printHtml.Contains("@page")}");
+
+            // 存一份渲染结果，方便肉眼验收样式（不参与判断）
+            try
+            {
+                File.WriteAllText(Path.Combine(AppEnv.DataDir, "preview.html"), previewHtml, Encoding.UTF8);
+                File.WriteAllText(Path.Combine(AppEnv.DataDir, "print.html"), printHtml, Encoding.UTF8);
+                File.WriteAllText(Path.Combine(AppEnv.DataDir, "design.html"), designHtml, Encoding.UTF8);
+                L("样式样本: preview.html / print.html 已写到数据目录");
+            }
+            catch { }
 
             L("结果: 通过");
         }

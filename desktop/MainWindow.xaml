@@ -97,6 +97,9 @@
                                 BorderBrush="#E5E9F0" Cursor="Hand" />
                         <Button Content="保存为报表" Click="OnSaveReport" Margin="8,0,0,0" Padding="12,5"
                                 Background="#FFFFFF" BorderBrush="#E5E9F0" Cursor="Hand" />
+                        <Button Content="版式设计" Click="OnDesign" Margin="8,0,0,0" Padding="12,5"
+                                Background="#FFFFFF" BorderBrush="#E5E9F0" Cursor="Hand"
+                                ToolTip="改表的样式：标题、列、列宽、对齐、合计、页眉页脚" />
                         <Button Content="在浏览器打开" Click="OnOpenBrowser" Margin="8,0,0,0" Padding="12,5"
                                 Background="#2563EB" Foreground="White" BorderThickness="0" Cursor="Hand" />
                     </StackPanel>

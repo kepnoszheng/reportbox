@@ -63,6 +63,7 @@ public class ReportStore
                     ProfileId INTEGER NOT NULL DEFAULT 0,
                     SqlText TEXT NOT NULL DEFAULT '',
                     ParamJson TEXT NOT NULL DEFAULT '',
+                    LayoutJson TEXT NOT NULL DEFAULT '',
                     IsPublished INTEGER NOT NULL DEFAULT 1,
                     CreatedAt TEXT NOT NULL,
                     UpdatedAt TEXT NOT NULL
@@ -73,6 +74,8 @@ public class ReportStore
 
         // 老库升级：早期版本没有 ProfileId（映射配置）这一列
         EnsureColumn(c, "Reports", "ProfileId", "INTEGER NOT NULL DEFAULT 0");
+        // 版式模板：老库没有这一列，升级时补上，已有报表自动按默认版式渲染
+        EnsureColumn(c, "Reports", "LayoutJson", "TEXT NOT NULL DEFAULT ''");
 
         // 首次启动：内置一个演示数据源（demo.db），保证开箱就有东西可查
         if (!Sources().Any())
@@ -189,7 +192,7 @@ public class ReportStore
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
             SELECT Id, Code, Name, Category, Description, SourceId, ProfileId, SqlText, ParamJson,
-                   IsPublished, CreatedAt, UpdatedAt
+                   IsPublished, CreatedAt, UpdatedAt, LayoutJson
             FROM Reports ORDER BY Category, Name
             """;
         using var r = cmd.ExecuteReader();
@@ -213,7 +216,8 @@ public class ReportStore
         ParamJson = r.GetString(8),
         IsPublished = r.GetInt32(9) != 0,
         CreatedAt = DateTime.TryParse(r.GetString(10), out var c1) ? c1 : DateTime.Now,
-        UpdatedAt = DateTime.TryParse(r.GetString(11), out var c2) ? c2 : DateTime.Now
+        UpdatedAt = DateTime.TryParse(r.GetString(11), out var c2) ? c2 : DateTime.Now,
+        LayoutJson = r.GetString(12)
     };
 
     public void Save(ReportDef d)
@@ -227,8 +231,8 @@ public class ReportStore
         {
             cmd.CommandText = """
                 INSERT INTO Reports (Code, Name, Category, Description, SourceId, ProfileId, SqlText, ParamJson,
-                                     IsPublished, CreatedAt, UpdatedAt)
-                VALUES (@code, @name, @cat, @desc, @src, @pid, @sql, @pj, @pub, @c, @u)
+                                     LayoutJson, IsPublished, CreatedAt, UpdatedAt)
+                VALUES (@code, @name, @cat, @desc, @src, @pid, @sql, @pj, @lj, @pub, @c, @u)
                 """;
             cmd.Parameters.AddWithValue("@c", DateTime.Now.ToString("s"));
         }
@@ -236,7 +240,8 @@ public class ReportStore
         {
             cmd.CommandText = """
                 UPDATE Reports SET Code=@code, Name=@name, Category=@cat, Description=@desc,
-                    SourceId=@src, ProfileId=@pid, SqlText=@sql, ParamJson=@pj, IsPublished=@pub, UpdatedAt=@u
+                    SourceId=@src, ProfileId=@pid, SqlText=@sql, ParamJson=@pj, LayoutJson=@lj,
+                    IsPublished=@pub, UpdatedAt=@u
                 WHERE Id=@id
                 """;
             cmd.Parameters.AddWithValue("@id", d.Id);
@@ -249,8 +254,29 @@ public class ReportStore
         cmd.Parameters.AddWithValue("@pid", d.ProfileId);
         cmd.Parameters.AddWithValue("@sql", d.SqlText);
         cmd.Parameters.AddWithValue("@pj", d.ParamJson);
+        cmd.Parameters.AddWithValue("@lj", d.LayoutJson ?? "");
         cmd.Parameters.AddWithValue("@pub", d.IsPublished ? 1 : 0);
         cmd.Parameters.AddWithValue("@u", DateTime.Now.ToString("s"));
+        cmd.ExecuteNonQuery();
+
+        if (d.Id == 0)
+        {
+            using var q = c.CreateCommand();
+            q.CommandText = "SELECT Id FROM Reports WHERE Code=@code";
+            q.Parameters.AddWithValue("@code", d.Code);
+            d.Id = Convert.ToInt32(q.ExecuteScalar());
+        }
+    }
+
+    /// <summary>只更新版式，不动 SQL 和参数 —— 设计器保存走这条。</summary>
+    public void SaveLayout(int id, string layoutJson)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "UPDATE Reports SET LayoutJson=@lj, UpdatedAt=@u WHERE Id=@id";
+        cmd.Parameters.AddWithValue("@lj", layoutJson ?? "");
+        cmd.Parameters.AddWithValue("@u", DateTime.Now.ToString("s"));
+        cmd.Parameters.AddWithValue("@id", id);
         cmd.ExecuteNonQuery();
     }
 

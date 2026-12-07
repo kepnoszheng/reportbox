@@ -258,10 +258,34 @@ public partial class MainWindow : Window
             });
             MetaText.Text = $"已保存「{name.Trim()}」，以后「在浏览器打开」的目录里都能看到";
             AddChat("ReportBox", $"已保存报表「{name.Trim()}」。要给别人看，点右上「在浏览器打开」。", false);
+
+            var saved = _store.Get(code);
+            if (saved != null && MessageBox.Show(this, "已保存。现在去设计这张表的版式（标题、列、列宽、合计、页眉页脚）？",
+                    "版式设计", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+            {
+                OpenDesign(saved.Id);
+            }
         }
         catch (Exception ex)
         {
             MetaText.Text = "保存失败：" + ex.Message;
+        }
+    }
+
+    private void OnDesign(object sender, RoutedEventArgs e) => OpenDesign(null);
+
+    private void OpenDesign(int? reportId)
+    {
+        try
+        {
+            var url = reportId.HasValue ? _web.DesignUrl(reportId.Value) : _web.DesignIndexUrl();
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            MetaText.Text = "版式设计已打开：" + url;
+        }
+        catch (Exception ex)
+        {
+            MetaText.Text = "打开失败：" + ex.Message;
+            MessageBox.Show(this, "打开版式设计失败：\n" + ex.Message, "提示");
         }
     }
 

@@ -79,6 +79,9 @@ public class ReportDef
 
     public string SqlText { get; set; } = "";
     public string ParamJson { get; set; } = "";
+
+    /// <summary>版式模板 JSON（只管样式，不管取数）；空表示用默认版式。</summary>
+    public string LayoutJson { get; set; } = "";
     public bool IsPublished { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.Now;
     public DateTime UpdatedAt { get; set; } = DateTime.Now;
