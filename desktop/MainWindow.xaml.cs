@@ -15,7 +15,7 @@ public partial class MainWindow : Window
 {
     private readonly ReportStore _store;
     private readonly MappingStore _mappings;
-    private readonly SchemaReader _schema = new();
+    private SchemaReader _schema = new();
     private readonly ReportExecutor _exec = new();
     private readonly AiService _ai = new();
     private readonly ReportWebHost _web;
@@ -45,6 +45,18 @@ public partial class MainWindow : Window
 
             SourceCombo.ItemsSource = _store.Sources();
             SourceCombo.SelectedIndex = 0;
+
+            // 上次导入的字典一直在本地库里，启动就捡回来。
+            // 库连不上、或者只有 SELECT 权限查不到系统视图时，表结构就靠它。
+            var dict = _store.Dicts().FirstOrDefault();
+            if (dict != null)
+            {
+                _schema = new FallbackSchemaReader(new SchemaReader(), dict);
+                MetaText.Text = $"已带上次导入的字典：{dict.Name}（{dict.Tables.Count} 张表）";
+                AddChat("ReportBox",
+                    $"不用再导字典了 —— 上次那份「{dict.Name}」还在，{dict.Tables.Count} 张表、" +
+                    $"{dict.Tables.Sum(t => t.Columns.Count)} 个字段；识别结果也存着，直接问就行。", false);
+            }
 
             AddChat("ReportBox", "把需求写成一句话，我来出报表。\n例如：这个月各医生的报告工作量、按设备看阳性率、急诊报告超时的清单。", false);
 
@@ -662,6 +674,10 @@ public partial class MainWindow : Window
         if (win.ShowDialog() != true || win.Created == null) return;
 
         var d = win.Created;
+
+        // 刚导入的这份立刻接管：后面问需求时，库连不上也能拿到表结构
+        _schema = new FallbackSchemaReader(new SchemaReader(), d);
+
         AddChat("ReportBox",
             $"已导入数据字典「{d.Name}」：{d.Tables.Count} 张表、{d.ColumnCount} 个字段。\n" +
             "里面的中文表名和字段备注会用来认主表和对应字段，不连库也能出 SQL。", false);

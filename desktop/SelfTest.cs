@@ -112,7 +112,21 @@ public static class SelfTest
             log.AppendLine($"长度: {ctx.Length} 字");
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var answer = new AiService().AskAsync(question, src, reader, rule).GetAwaiter().GetResult();
+            // 故意用一个连不上的库：模拟"库在家写 SQL、医院内网连不上"的场景，
+            // 表结构应该完全由保存的字典兜住。
+            var offline = new DataSourceDef
+            {
+                Provider = DbProviders.Oracle,
+                Name = "断网的库",
+                ConnectionString = "User Id=x;Password=x;Data Source=127.0.0.1:1/none"
+            };
+            var chained = new FallbackSchemaReader(new SchemaReader(),
+                new SchemaDict { Name = "测试", Tables = parsed.Tables });
+            var offlineTables = chained.Tables(offline);
+            log.AppendLine($"断网时能从字典拿到表: {offlineTables.Count} 张" +
+                           (offlineTables.Count > 0 ? $"（如 {offlineTables[0].Name}）" : ""));
+
+            var answer = new AiService().AskAsync(question, offline, chained, rule).GetAwaiter().GetResult();
             sw.Stop();
             log.AppendLine($"生成: 来自AI={answer.FromAi} 用时={sw.Elapsed.TotalSeconds:F1}秒 ({AiService.LastUsage})");
             log.AppendLine("— SQL —");
