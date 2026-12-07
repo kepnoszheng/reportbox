@@ -264,6 +264,65 @@ public static class SelfTest
             }
             catch { }
 
+            // 数据字典解析：按医院文档的真实版式（逻辑名行 + 表头行 + 字段行）验一遍
+            var dictText = """
+ICNRIS_DENGJI_RUNPARAM
+
+逻辑名	放射登记基础数据表	物理名	ICNRIS_DENGJI_RUNPARAM	/	/	/	/	/
+制作者	胡明星	制作日期	42179	/	/	/	/	/
+更新者	/	更新日期	/	/	/	/	/	/
+表目录	/	TableList	/	/	/	/	/	/
+/	/	/	/	/	/	/	/	/
+NO.	字段名	数据类型	长度	整数位	小数位	允许空值	缺省值	备注
+1	IID	NUMBER	22	10	0	N	<Long>	自增长ID
+2	IPID	NUMBER	22	10	0	Y	<Long>	父ID
+3	CPARAMTYPE	VARCHAR2	255	/	/	Y	<Long>	参数类型
+4	CPARAMCODE	VARCHAR2	255	/	/	Y	<Long>	参数编码
+5	CPARAMDESC	VARCHAR2	255	/	/	Y	<Long>	参数说明
+6	COTHER	VARCHAR2	40	/	/	Y	<Long>	某些参数可能有补充信息
+7	IORDERNUM	NUMBER	22	10	0	Y	<Long>	排序列
+
+ICNRIS_CHECKROOM
+
+逻辑名	放射检查机房表	物理名	ICNRIS_CHECKROOM	/	/	/	/	/
+表目录	/	TableList	/	/	/	/	/	/
+/	/	/	/	/	/	/	/	/
+NO.	字段名	数据类型	长度	整数位	小数位	允许空值	缺省值	备注
+1	IROOMID	NUMBER	22	10	0	N	<Long>	机房ID
+2	CZSKSSJ	VARCHAR2	40	/	/	Y	<Long>	早上开始时间
+3	CXWJSSJ	VARCHAR2	40	/	/	Y	<Long>	下午结束时间
+4	CZQJCRQ	VARCHAR2	200	/	/	Y	<Long>	增强检查日期
+""";
+            var dictTables = DictParser.Parse(dictText);
+            L($"字典解析: {dictTables.Count} 张表 / {dictTables.Sum(t => t.Columns.Count)} 字段");
+            var t1 = dictTables.FirstOrDefault(t => t.Name == "ICNRIS_DENGJI_RUNPARAM");
+            L($"  {t1?.Name}（{t1?.Comment}）{t1?.Columns.Count} 字段；首列 {t1?.Columns[0].Name} {t1?.Columns[0].Type} 备注「{t1?.Columns[0].Comment}」");
+            var t2 = dictTables.FirstOrDefault(t => t.Name == "ICNRIS_CHECKROOM");
+            L($"  {t2?.Name}（{t2?.Comment}）{t2?.Columns.Count} 字段；{t2?.Columns[1].Name} {t2?.Columns[1].Type} 备注「{t2?.Columns[1].Comment}」");
+
+            var savedDict = store.SaveDict(new SchemaDict { Name = "自检字典", Source = "selftest", Tables = dictTables });
+            L($"字典入库: #{savedDict.Id}，回读 {store.GetDict(savedDict.Id)?.Tables.Count} 张表");
+
+            // 不连库，只用字典能不能认出报告表并出 SQL：
+            // 故意用 ZA/ZB/ZC 这种无意义列名，只有中文备注能救回来
+            var dictText2 = """
+BB_TEST_REPORT
+逻辑名	测试报告表	物理名	BB_TEST_REPORT	/	/	/	/	/
+NO.	字段名	数据类型	长度	整数位	小数位	允许空值	缺省值	备注
+1	ZA	VARCHAR2	50	/	/	Y	<Long>	报告医生姓名
+2	ZB	DATE	/	/	/	Y	<Long>	报告时间
+3	ZC	VARCHAR2	50	/	/	Y	<Long>	审核医生姓名
+4	ZD	DATE	/	/	/	Y	<Long>	审核时间
+""";
+            var dictReader = new DictSchemaReader(DictParser.Parse(dictText2));
+            var fakeSrc = new DataSourceDef { Provider = DbProviders.Oracle, Name = "字典测试" };
+            var dictProfile = ProfileGuesser.Guess(fakeSrc, dictReader, "字典测试", "dict-test");
+            var repEm = dictProfile.Entity("report");
+            L($"字典识别: report -> {repEm?.Table}；报告医生={repEm?.Fields.GetValueOrDefault("author_name")}；报告时间={repEm?.Fields.GetValueOrDefault("report_time")}");
+            var dictSql = SemanticCompiler.Compile(
+                TemplateLibrary.All().First(t => t.Code == "tpl-doctor-workload").SqlText, dictProfile, new List<string>());
+            L($"字典出SQL: 含表={dictSql.Contains("BB_TEST_REPORT")}  含ZA列={dictSql.Contains("ZA")}");
+
             L("结果: 通过");
         }
         catch (Exception ex)

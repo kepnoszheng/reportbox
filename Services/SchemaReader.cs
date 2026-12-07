@@ -11,7 +11,7 @@ public class SchemaReader
 {
     public record TableInfo(string Schema, string Name);
 
-    public List<TableInfo> Tables(DataSourceDef src)
+    public virtual List<TableInfo> Tables(DataSourceDef src)
     {
         // Oracle 走 USER_TABLES：只看当前账号自己的表。
         // 用 ALL_TABLES 在医院库里会把 CTXSYS/MDSYS/OLAPSYS 的上百张系统表一起捞出来，
@@ -66,7 +66,7 @@ public class SchemaReader
     /// 真正在用的是有数据那张，空壳表全是一模一样的结构 —— 只靠表名分不开。
     /// ROWNUM/TOP 1 探测，大表上也是常数代价。
     /// </summary>
-    public bool HasAnyRow(DataSourceDef src, string qualifiedTable)
+    public virtual bool HasAnyRow(DataSourceDef src, string qualifiedTable)
     {
         var sql = src.Provider switch
         {
@@ -82,7 +82,13 @@ public class SchemaReader
         return Convert.ToInt32(cmd.ExecuteScalar() ?? 0) > 0;
     }
 
-    public List<string> Columns(DataSourceDef src, string table)
+    /// <summary>
+    /// 字段的中文备注。连库时拿不到（Oracle/SQL Server 都得额外查注释表，很多库压根没写），
+    /// 数据字典导入时能拿到——这是识别准确率最高的一路信号。
+    /// </summary>
+    public virtual string? ColumnComment(DataSourceDef src, string table, string column) => null;
+
+    public virtual List<string> Columns(DataSourceDef src, string table)
     {
         var sql = src.Provider switch
         {

@@ -329,6 +329,61 @@ public partial class MainWindow : Window
 
     // ---------------- 库结构 / AI 设置 ----------------
 
+    /// <summary>
+    /// 导入医院给的数据字典。不连库也能拿到表结构和中文备注，
+    /// 内网拿不到连接权限、或者客户只给文档的时候走这条。
+    /// </summary>
+    private void OnImportDict(object sender, RoutedEventArgs e)
+    {
+        var win = new DictWindow(_store) { Owner = this };
+        if (win.ShowDialog() != true || win.Created == null) return;
+
+        var d = win.Created;
+        AddChat("ReportBox",
+            $"已导入数据字典「{d.Name}」：{d.Tables.Count} 张表、{d.ColumnCount} 个字段。\n" +
+            "里面的中文表名和字段备注会用来认主表和对应字段，不连库也能出 SQL。", false);
+        MetaText.Text = $"字典已导入：{d.Tables.Count} 张表";
+
+        var src = CurrentSource();
+        if (src == null) return;
+
+        if (MessageBox.Show(this,
+                "现在就用这份字典识别表结构吗？\n会覆盖当前数据源现有的字段对照（SQL 不受影响）。",
+                "识别确认", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+
+        RecognizeFromDict(src, d);
+    }
+
+    /// <summary>不连库，只拿字典里的表名/字段/中文备注去猜映射。</summary>
+    private void RecognizeFromDict(DataSourceDef src, SchemaDict dict)
+    {
+        try
+        {
+            var reader = new DictSchemaReader(dict.Tables);
+            var profile = ProfileGuesser.Guess(src, reader, src.Name + " 库结构（字典）", "profile-" + src.Id);
+
+            var old = _mappings.All().FirstOrDefault(p => p.SourceId == src.Id);
+            if (old != null)
+            {
+                profile.Id = old.Id;
+                profile.Code = old.Code;
+            }
+            _mappings.Save(profile);
+
+            var mapped = profile.Entities.Where(x => !string.IsNullOrWhiteSpace(x.Table))
+                .Select(x => LogicalModel.Get(x.Entity)?.Label + " → " + x.QualifiedTable);
+            var count = profile.Progress();
+            AddChat("ReportBox",
+                "按字典认出来了：" + string.Join("，", mapped) +
+                $"\n字段对照 {count.Mapped}/{count.Total}。可以直接提需求出 SQL 了。", false);
+            MetaText.Text = $"已用字典识别：{string.Join(" / ", mapped)}";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "用字典识别失败：\n" + ex.Message, "提示");
+        }
+    }
+
     private async void OnStructure(object sender, RoutedEventArgs e)
     {
         var src = CurrentSource();

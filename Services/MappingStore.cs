@@ -169,9 +169,11 @@ public static class ProfileGuesser
         };
 
         int aliasSeq = 0;
+        string? ColComment(SchemaReader.TableInfo t, string col) => reader.ColumnComment(src, t.Name, col);
+
         foreach (var def in LogicalModel.Entities)
         {
-            var table = PickTable(tables, def, Cols, HasRows);
+            var table = PickTable(tables, def, Cols, HasRows, ColComment);
             if (table == null) continue;
 
             var cols = Cols(table);
@@ -179,7 +181,7 @@ public static class ProfileGuesser
 
             foreach (var f in def.Fields.Where(x => !x.Derived))
             {
-                var col = BestCol(cols, f);
+                var col = BestCol(cols, f, c => ColComment(table, c));
                 if (col != null) em.Fields[f.Key] = "{{t}}." + col;
             }
 
@@ -322,7 +324,8 @@ public static class ProfileGuesser
     }
 
     private static SchemaReader.TableInfo? PickTable(List<SchemaReader.TableInfo> tables, LogicalEntityDef def,
-        Func<SchemaReader.TableInfo, List<string>> Cols, Func<SchemaReader.TableInfo, bool> HasRows)
+        Func<SchemaReader.TableInfo, List<string>> Cols, Func<SchemaReader.TableInfo, bool> HasRows,
+        Func<SchemaReader.TableInfo, string, string?>? Comment = null)
     {
         var cands = new List<(SchemaReader.TableInfo T, int Score)>();
         foreach (var t in tables)
@@ -349,10 +352,11 @@ public static class ProfileGuesser
             var cols = Cols(t);
             if (cols.Count == 0) continue;
             int hits = 0;
+            Func<string, string?>? cm = Comment == null ? null : c => Comment(t, c);
             foreach (var f in def.Fields)
             {
                 if (f.Derived) continue;
-                if (BestCol(cols, f) != null) hits++;
+                if (BestCol(cols, f, cm) != null) hits++;
             }
             scored.Add((t, nameScore + hits * 15));
         }
@@ -367,7 +371,7 @@ public static class ProfileGuesser
         return scored[0].T;
     }
 
-    private static string? BestCol(List<string> cols, LogicalField f)
+    private static string? BestCol(List<string> cols, LogicalField f, Func<string, string?>? comment = null)
     {
         int best = 0;
         string? hit = null;
@@ -385,6 +389,24 @@ public static class ProfileGuesser
                 if (score > best) { best = score; hit = c; }
             }
         }
+
+        // 中文备注是最硬的信号：字典里写「报告医生姓名」的列，比任何拼音缩写都可靠。
+        // 只做包含匹配，避免「申请医生」和「报告医生」互相抢。
+        if (comment != null && f.Label.Length > 0)
+        {
+            var label = Norm(f.Label);
+            foreach (var c in cols)
+            {
+                var cm = comment(c);
+                if (string.IsNullOrWhiteSpace(cm)) continue;
+                var cn = Norm(cm);
+                int score = cn == label ? 150
+                    : cn.Contains(label) ? 120 + Math.Min(label.Length, 12)
+                    : 0;
+                if (score > best) { best = score; hit = c; }
+            }
+        }
+
         return best >= 50 ? hit : null;
     }
 

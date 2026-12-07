@@ -68,6 +68,15 @@ public class ReportStore
                     CreatedAt TEXT NOT NULL,
                     UpdatedAt TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS SchemaDicts (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    Name TEXT NOT NULL,
+                    Source TEXT NOT NULL DEFAULT '',
+                    TableCount INTEGER NOT NULL DEFAULT 0,
+                    ColumnCount INTEGER NOT NULL DEFAULT 0,
+                    Json TEXT NOT NULL,
+                    CreatedAt TEXT NOT NULL
+                );
                 """;
             cmd.ExecuteNonQuery();
         }
@@ -308,4 +317,68 @@ public class ReportStore
     }
 
     public string ParamsJson(List<ReportParam> ps) => JsonSerializer.Serialize(ps, Json);
+
+    // ---------------- 数据字典（离线结构清单） ----------------
+
+    public SchemaDict SaveDict(SchemaDict dict)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        var json = JsonSerializer.Serialize(dict.Tables, Json);
+        if (dict.Id == 0)
+        {
+            cmd.CommandText = """
+                INSERT INTO SchemaDicts (Name, Source, TableCount, ColumnCount, Json, CreatedAt)
+                VALUES (@n, @s, @tc, @cc, @j, @t);
+                SELECT last_insert_rowid();
+                """;
+            cmd.Parameters.AddWithValue("@t", DateTime.Now.ToString("s"));
+        }
+        else
+        {
+            cmd.CommandText = "UPDATE SchemaDicts SET Name=@n, Json=@j, TableCount=@tc, ColumnCount=@cc WHERE Id=@id; SELECT @id;";
+            cmd.Parameters.AddWithValue("@id", dict.Id);
+        }
+        cmd.Parameters.AddWithValue("@n", dict.Name);
+        cmd.Parameters.AddWithValue("@s", dict.Source);
+        cmd.Parameters.AddWithValue("@tc", dict.Tables.Count);
+        cmd.Parameters.AddWithValue("@cc", dict.ColumnCount);
+        cmd.Parameters.AddWithValue("@j", json);
+        dict.Id = Convert.ToInt32(cmd.ExecuteScalar());
+        return dict;
+    }
+
+    public List<SchemaDict> Dicts()
+    {
+        var list = new List<SchemaDict>();
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT Id, Name, Source, Json, CreatedAt FROM SchemaDicts ORDER BY Id DESC";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            var d = new SchemaDict
+            {
+                Id = r.GetInt32(0),
+                Name = r.GetString(1),
+                Source = r.GetString(2),
+                CreatedAt = DateTime.TryParse(r.GetString(4), out var t) ? t : DateTime.Now
+            };
+            try { d.Tables = JsonSerializer.Deserialize<List<DictTable>>(r.GetString(3), Json) ?? new(); }
+            catch { d.Tables = new(); }
+            list.Add(d);
+        }
+        return list;
+    }
+
+    public SchemaDict? GetDict(int id) => Dicts().FirstOrDefault(d => d.Id == id);
+
+    public void DeleteDict(int id)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "DELETE FROM SchemaDicts WHERE Id=@id";
+        cmd.Parameters.AddWithValue("@id", id);
+        cmd.ExecuteNonQuery();
+    }
 }
