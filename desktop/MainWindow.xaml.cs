@@ -31,6 +31,9 @@ public partial class MainWindow : Window
         _web = new ReportWebHost(_store, _exec);
 
         Loaded += async (_, _) => await InitAsync();
+
+        // 本地模型一开机要几十秒把权重读进内存，别等用户点"识别"的时候才等
+        _ = Task.Run(() => AiService.WarmUpAsync());
     }
 
     private async Task InitAsync()

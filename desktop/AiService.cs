@@ -79,9 +79,42 @@ public class AiService
     public static Task<string> ChatTextAsync(string system, string user, CancellationToken ct = default)
         => Chat(system, user, ct);
 
+    /// <summary>
+    /// 后台预热：程序一打开就把本地模型加载进内存，并让它别 5 分钟就卸载。
+    /// 不做这件事的话，用户第一次点"识别"要干等两三分钟，看着像卡死。
+    /// 失败也不吭声——没配本地模型的人不该看到任何提示。
+    /// </summary>
+    public static async Task WarmUpAsync()
+    {
+        try
+        {
+            var s = AppEnv.Ai;
+            if (!AiSettings.IsLocalUrl(s.BaseUrl)) return;
+
+            await EnsureLocalServerAsync(s.BaseUrl, CancellationToken.None);
+
+            var root = s.BaseUrl.TrimEnd('/');
+            if (root.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)) root = root[..^3];
+
+            var body = JsonSerializer.Serialize(new
+            {
+                model = s.Model,
+                prompt = "1+1=",
+                stream = false,
+                keep_alive = "30m",
+                options = new { num_predict = 1 }
+            });
+            using var content = new StringContent(body, Encoding.UTF8, "application/json");
+            using var resp = await Http.PostAsync(root + "/api/generate", content);
+        }
+        catch { /* 预热失败不影响正常使用，真出错时正式调用会报出来 */ }
+    }
+
     private static async Task<string> Chat(string system, string user, CancellationToken ct)
     {
         var s = AppEnv.Ai;
+        await EnsureLocalServerAsync(s.BaseUrl, ct);
+
         var body = new
         {
             model = s.Model,
@@ -111,6 +144,95 @@ public class AiService
             .GetString();
         if (string.IsNullOrWhiteSpace(content)) throw new BusinessException("模型返回了空内容");
         return content!;
+    }
+
+    /// <summary>
+    /// BaseUrl 指向本机 ollama 时，先看看服务在不在；不在就自己拉起来。
+    ///
+    /// 为什么不指望开机自启：ollama 的托盘程序不是每个机器都装、也可能被安全软件拦掉，
+    /// 而实施人员不会去任务管理器里看"服务起没起"。这里自己兜住，最多等半分钟。
+    /// </summary>
+    private static async Task EnsureLocalServerAsync(string baseUrl, CancellationToken ct)
+    {
+        if (!AiSettings.IsLocalUrl(baseUrl)) return;
+        if (await Ping(baseUrl, ct)) return;
+
+        var exe = FindOllama();
+        if (exe == null)
+            throw new BusinessException(
+                "本地模型服务没在运行，也没找到 ollama。\n" +
+                "请在开始菜单里打开 Ollama，或者把「AI 设置」里的地址改成别的接口。");
+
+        var psi = new System.Diagnostics.ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden
+        };
+        psi.ArgumentList.Add("serve");
+
+        // 模型目录可能被搬到了别的盘，得把环境变量一起带过去
+        var models = Environment.GetEnvironmentVariable("OLLAMA_MODELS", EnvironmentVariableTarget.User)
+                     ?? Environment.GetEnvironmentVariable("OLLAMA_MODELS");
+        if (!string.IsNullOrWhiteSpace(models)) psi.Environment["OLLAMA_MODELS"] = models;
+
+        try { System.Diagnostics.Process.Start(psi); }
+        catch (Exception ex)
+        {
+            throw new BusinessException("本地模型服务没在运行，自动启动失败：" + Short(ex.Message));
+        }
+
+        // 等它把端口监听起来，最多 40 秒
+        for (int i = 0; i < 80; i++)
+        {
+            if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
+            await Task.Delay(500, ct);
+            if (await Ping(baseUrl, ct)) return;
+        }
+
+        throw new BusinessException("自动启动了 ollama，但 40 秒内没等到服务就绪（127.0.0.1 端口没通）。");
+    }
+
+    private static async Task<bool> Ping(string baseUrl, CancellationToken ct)
+    {
+        try
+        {
+            // 从 /v1/chat/completions 往上推一层拿 /api/version
+            var root = baseUrl.TrimEnd('/');
+            if (root.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)) root = root[..^3];
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(3));
+            using var resp = await Http.GetAsync(root + "/api/version", cts.Token);
+            return resp.IsSuccessStatusCode;
+        }
+        catch { return false; }
+    }
+
+    private static string? FindOllama()
+    {
+        var candidates = new[]
+        {
+            @"D:\Ollama\ollama.exe",
+            @"C:\Program Files\Ollama\ollama.exe",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Ollama\ollama.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Ollama\ollama.exe")
+        };
+        foreach (var c in candidates)
+            if (File.Exists(c)) return c;
+
+        // PATH 里的 ollama（可能是闪电版或 scoop 装的）
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+        {
+            if (string.IsNullOrWhiteSpace(dir)) continue;
+            try
+            {
+                var p = Path.Combine(dir.Trim(), "ollama.exe");
+                if (File.Exists(p)) return p;
+            }
+            catch { }
+        }
+        return null;
     }
 
     /// <summary>模型爱加 ```sql 包裹，剥掉；顺带去掉结尾分号。</summary>
