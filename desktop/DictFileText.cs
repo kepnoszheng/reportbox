@@ -25,9 +25,8 @@ public static class DictFileText
     /// <summary>按内容而不是扩展名判断格式。</summary>
     public static Kind Sniff(string path, out string why)
     {
-        var bytes = new byte[4096];
-        int n;
-        using (var fs = File.OpenRead(path)) n = fs.Read(bytes, 0, bytes.Length);
+        var bytes = ReadHead(path, 4096);
+        int n = bytes.Length;
 
         bool StartsWith(string sig)
         {
@@ -82,17 +81,46 @@ public static class DictFileText
         {
             Kind.Docx => OfficeDictText.ExtractDocx(path),
             Kind.Xlsx => OfficeDictText.ExtractXlsx(path),
-            Kind.Rtf => RtfText(File.ReadAllText(path, Encoding.Latin1)),
+            Kind.Rtf => RtfText(Encoding.Latin1.GetString(ReadAllBytesShared(path))),
             Kind.Html => HtmlText(ReadTextSmart(path)),
             Kind.Ole => OleConverted(path, out kindLabel),
             _ => ReadTextSmart(path)
         };
     }
 
+    // ── 打开文件：一律要"读写都能共享" ────────────────────────────────────
+    // 现场最常见的情况是这份字典正开在 WPS/Word 里（实施对着文档抄字段很正常）。
+    // 这时文件被对方以"写"方式持有，我们若只请求 FileShare.Read 就会被拒，
+    // 报 The process cannot access the file ... being used by another process。
+
+    public static byte[] ReadAllBytesShared(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using var ms = new MemoryStream();
+        fs.CopyTo(ms);
+        return ms.ToArray();
+    }
+
+    public static Stream OpenShared(string path) => new MemoryStream(ReadAllBytesShared(path), false);
+
+    private static byte[] ReadHead(string path, int count)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        var buf = new byte[count];
+        int total = 0, r;
+        while (total < count && (r = fs.Read(buf, total, count - total)) > 0) total += r;
+        return total == count ? buf : buf[..total];
+    }
+
     /// <summary>
     /// 真二进制 .doc/.xls：只能求 Office 帮忙把它转成新格式，再按新格式读。
     /// 先找 Word，再找 WPS（实施机器上装 WPS 的比装 Office 的多）。
     /// 两个都没有就老实告诉用户。
+    ///
+    /// 注意：先把文件按"共享读"复制一份到临时目录再转 —— 原件常常正开在 WPS 里，
+    /// 让 Word 去开一个被别人占着的文件，容易卡住或者弹"只读/副本"的框。
     /// </summary>
     private static string OleConverted(string path, out string kindLabel)
     {
@@ -101,57 +129,74 @@ public static class DictFileText
             ? new[] { "Excel.Application", "KET.Application" }
             : new[] { "Word.Application", "KWps.Application" };
 
-        var tmp = Path.Combine(Path.GetTempPath(), "reportbox-conv-" + Guid.NewGuid().ToString("N") +
-                                            (isExcel ? ".xlsx" : ".docx"));
+        var tag = Guid.NewGuid().ToString("N");
+        var copy = Path.Combine(Path.GetTempPath(), "reportbox-src-" + tag + (isExcel ? ".xls" : ".doc"));
+        var tmp = Path.Combine(Path.GetTempPath(), "reportbox-conv-" + tag + (isExcel ? ".xlsx" : ".docx"));
 
-        foreach (var progId in progIds)
+        try
         {
-            dynamic? app = null;
-            try
-            {
-                var t = Type.GetTypeFromProgID(progId);
-                if (t == null) continue;
-
-                app = Activator.CreateInstance(t);
-                app.Visible = false;
-                app.DisplayAlerts = false;
-
-                if (isExcel)
-                {
-                    dynamic wb = app.Workbooks.Open(path, ReadOnly: true);
-                    wb.SaveAs(tmp, 51);           // xlOpenXMLWorkbook
-                    wb.Close(false);
-                }
-                else
-                {
-                    dynamic doc = app.Documents.Open(path, ReadOnly: true, AddToRecentFiles: false);
-                    doc.SaveAs2(tmp, 16);         // wdFormatDocumentDefault = docx
-                    doc.Close(false);
-                }
-
-                kindLabel = $"老式 Office（用 {progId} 转换）";
-                var text = isExcel ? OfficeDictText.ExtractXlsx(tmp) : OfficeDictText.ExtractDocx(tmp);
-                return text;
-            }
-            catch (Exception ex)
-            {
-                LastConvertError = $"{progId}: {ex.Message}";
-            }
-            finally
-            {
-                try { if (app != null) app.Quit(); } catch { }
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-            }
+            File.WriteAllBytes(copy, ReadAllBytesShared(path));
+        }
+        catch (Exception ex)
+        {
+            kindLabel = "老式 Office（读不出原件）";
+            throw new InvalidOperationException("这个文件读不出内容：" + ex.Message);
         }
 
-        kindLabel = "老式 Office（无法转换）";
-        throw new InvalidOperationException(
-            "这是老格式（.doc / .xls）的二进制文件，需要装 Word 或 WPS 才能转。\n\n" +
-            "三个办法，任选其一：\n" +
-            "① 用 Office/WPS 打开，另存为 .docx 或 .xlsx；\n" +
-            "② 在 Word 里全选表格，复制，然后到本窗口按 Ctrl+V 粘进输入框；\n" +
-            "③ 另存为 .txt 或 .csv 再导。\n\n" +
-            (string.IsNullOrEmpty(LastConvertError) ? "" : "（转换尝试失败：" + LastConvertError + "）"));
+        try
+        {
+            foreach (var progId in progIds)
+            {
+                dynamic? app = null;
+                try
+                {
+                    var t = Type.GetTypeFromProgID(progId);
+                    if (t == null) continue;
+
+                    app = Activator.CreateInstance(t);
+                    app.Visible = false;
+                    app.DisplayAlerts = false;
+
+                    if (isExcel)
+                    {
+                        dynamic wb = app.Workbooks.Open(copy, ReadOnly: true);
+                        wb.SaveAs(tmp, 51);           // xlOpenXMLWorkbook
+                        wb.Close(false);
+                    }
+                    else
+                    {
+                        dynamic doc = app.Documents.Open(copy, ReadOnly: true, AddToRecentFiles: false);
+                        doc.SaveAs2(tmp, 16);         // wdFormatDocumentDefault = docx
+                        doc.Close(false);
+                    }
+
+                    kindLabel = $"老式 Office（用 {progId} 转换）";
+                    return isExcel ? OfficeDictText.ExtractXlsx(tmp) : OfficeDictText.ExtractDocx(tmp);
+                }
+                catch (Exception ex)
+                {
+                    LastConvertError = $"{progId}: {ex.Message}";
+                }
+                finally
+                {
+                    try { if (app != null) app.Quit(); } catch { }
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                }
+            }
+
+            kindLabel = "老式 Office（无法转换）";
+            throw new InvalidOperationException(
+                "这是老格式（.doc / .xls）的二进制文件，需要装 Word 或 WPS 才能转。\n\n" +
+                "三个办法，任选其一：\n" +
+                "① 用 Office/WPS 打开，另存为 .docx 或 .xlsx；\n" +
+                "② 在 Word 里全选表格，复制，然后到本窗口按 Ctrl+V 粘进输入框；\n" +
+                "③ 另存为 .txt 或 .csv 再导。\n\n" +
+                (string.IsNullOrEmpty(LastConvertError) ? "" : "（转换尝试失败：" + LastConvertError + "）"));
+        }
+        finally
+        {
+            try { if (File.Exists(copy)) File.Delete(copy); } catch { }
+        }
     }
 
     public static string? LastConvertError { get; private set; }
@@ -333,7 +378,7 @@ public static class DictFileText
 
     public static string ReadTextSmart(string path)
     {
-        var bytes = File.ReadAllBytes(path);
+        var bytes = ReadAllBytesShared(path);
         if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
             return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
 

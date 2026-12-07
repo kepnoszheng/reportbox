@@ -52,6 +52,16 @@ public static class SelfTest
                     log.AppendLine($"      {c.Name} {c.Type}" + (c.Comment.Length > 0 ? $"  // {c.Comment}" : ""));
             }
             foreach (var w in res.Warnings) log.AppendLine("  提醒: " + w);
+
+            // 另存一份完整清单，排查"表被合了、字段串了"这种问题用
+            var full = new StringBuilder();
+            foreach (var t in res.Tables)
+            {
+                full.AppendLine($"## {t.Name}（{t.Comment}）{t.Columns.Count} 字段");
+                foreach (var c in t.Columns)
+                    full.AppendLine($"   {c.Name}\t{c.Type}\t{c.Comment}");
+            }
+            try { File.WriteAllText(Path.Combine(AppEnv.DataDir, "dictfile-full.txt"), full.ToString()); } catch { }
         }
         catch (Exception ex)
         {
@@ -489,7 +499,24 @@ NO.	字段名	数据类型	长度	整数位	小数位	允许空值	备注
               $"{rt?.Columns[0].Name} {rt?.Columns[0].Type}「{rt?.Columns[0].Comment}」；" +
               $"{rt?.Columns[10].Name} {rt?.Columns[10].Type}「{rt?.Columns[10].Comment}」");
 
-            // 模型那条路：用一段假的模型回复验"校验 + 落地"（不需要真模型）
+            // 下一张表的标题塞在上一张表最后一格里（真实文档里就有，不抠出来会串表）
+            var nestedText = """
+            1.35 超声检查房间分组表 ICNRIS_UIS_ROOMGROUP
+            NO.	字段名	数据类型	长度	整数位	小数位	允许空值	备注
+            1	IID	NUMBER	22	10	0	N	主键iid
+            2	CROOMID	VARCHAR2	255			N	机房id
+            3	CBM	VARCHAR2	2000			N	机房编码1.36 超声随访表 ICNRIS_UIS_SF
+            1	CPID	VARCHAR2	100			N	父节点id
+            2	CBRXM	VARCHAR2	50			N	病人姓名
+            3	CACCNO	VARCHAR2	30			N	检查号
+            """;
+            var nested = DictParser.ParseDetailed(nestedText);
+            var rg = nested.Tables.FirstOrDefault(t => t.Name == "ICNRIS_UIS_ROOMGROUP");
+            var sf = nested.Tables.FirstOrDefault(t => t.Name == "ICNRIS_UIS_SF");
+            L($"标题藏在上一格: {nested.Tables.Count} 张；ROOMGROUP {rg?.Columns.Count} 字段、SF {sf?.Columns.Count} 字段" +
+              $"（{sf?.Comment}）；CBM 备注=「{rg?.Columns.LastOrDefault()?.Comment}」");
+
+
             // 里面故意塞一个不存在的列 NOT_EXIST，必须被丢掉
             var fakeReply = """
             ```json

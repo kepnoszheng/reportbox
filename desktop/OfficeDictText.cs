@@ -33,7 +33,8 @@ public static class OfficeDictText
     // ── Word ──────────────────────────────────────────────────────────────
 
     public static string ExtractDocx(string path)
-    {        using var zip = ZipFile.OpenRead(path);
+    {
+        using var zip = new ZipArchive(DictFileText.OpenShared(path), ZipArchiveMode.Read);
         var entry = zip.GetEntry("word/document.xml")
             ?? throw new InvalidOperationException("这个文件里没有 Word 正文，可能不是 .docx。");
         using var st = entry.Open();
@@ -106,7 +107,7 @@ public static class OfficeDictText
 
     public static string ExtractXlsx(string path)
     {
-        using var zip = ZipFile.OpenRead(path);
+        using var zip = new ZipArchive(DictFileText.OpenShared(path), ZipArchiveMode.Read);
         var shared = new List<string>();
 
         var sst = zip.GetEntry("xl/sharedStrings.xml");

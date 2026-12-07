@@ -227,6 +227,20 @@ public static class DictParser
                 var cells = Collect(tk, nameAt, rowMode);
                 if (cells.Count >= 2)
                 {
+                    // 有的文档把下一张表的标题塞在上一张表的最后一格里：
+                    // 「…机房编码1.36 超声随访表 ICNRIS_UIS_SF」。不抠出来的话，
+                    // 后面那张表的字段会全部并进这张表，表名也张冠李戴。
+                    (string Table, string Chinese)? cut = null;
+                    for (int k = 0; k < cells.Count; k++)
+                    {
+                        if (CutTitle(cells[k], out var ct, out var cc, out var head))
+                        {
+                            cells[k] = head;
+                            cut = (ct, cc);
+                            break;
+                        }
+                    }
+
                     if (cur == null || cur.Columns.Count == 0)
                     {
                         cur = StartTable(res, cur, pendingTitle, pendingLogical, "");
@@ -244,6 +258,16 @@ public static class DictParser
                             lastCol = col;
                         }
                     }
+
+                    if (cut != null)
+                    {
+                        res.Warnings.Add($"在 {cur.Name} 的最后一个单元格里发现了下一张表的标题（{cut.Value.Table}），已按新表切分。");
+                        cur = null;
+                        pendingTitle = cut.Value.Table;
+                        pendingLogical = cut.Value.Chinese;
+                        lastCol = null;
+                    }
+
                     i = nameAt + cells.Count;
                     continue;
                 }
@@ -254,6 +278,18 @@ public static class DictParser
             {
                 var texts = SameRow(tk, i);
                 var joined = string.Join(" ", texts.Select(x => x.S)).Trim();
+
+                if (CutTitle(joined, out var ft, out var fc, out _))
+                {
+                    res.Warnings.Add($"在 {cur?.Name} 的备注里发现了表标题（{ft}），已按新表切分。");
+                    cur = null;
+                    pendingTitle = ft;
+                    pendingLogical = fc;
+                    lastCol = null;
+                    i += texts.Count;
+                    continue;
+                }
+
                 if (texts.Count <= 3 && joined.Length is > 0 and <= 40 && Cjk.IsMatch(joined)
                     && !LooksLikeColumnName(joined) && !LooksLikeType(joined))
                 {
@@ -365,8 +401,39 @@ public static class DictParser
         s.Length >= 2 && Ident.IsMatch(s) && s is not ("Y" or "N" or "T" or "F" or "No" or "Yes" or "null");
 
     /// <summary>「1.24 超声检查部位表 ICNRIS_UIS_EXAM_BW」：表名混在中文里的一行标题。</summary>
-    private static bool TryInlineTitle(string cell, out string table, out string chinese)
+    /// <summary>「1.36」这类的章节编号（粘在上一格文字后面也算，比如「机房编码1.36」）。</summary>
+    private static readonly Regex TitleNumber = new(@"\d+(\.\d+)+");
+
+    /// <summary>
+    /// 从一格文字里抠出夹带的表标题：「…机房编码1.36 超声随访表 ICNRIS_UIS_SF」。
+    /// 只有前面带章节编号（1.36）才算标题——备注里顺嘴提到某个表名很常见，不能乱切。
+    /// head 返回标题左边剩下的内容（正常就是上一行字段的备注）。
+    /// </summary>
+    private static bool CutTitle(string cell, out string table, out string chinese, out string head)
     {
+        table = chinese = head = "";
+        if (cell.Length < 8) return false;
+
+        foreach (Match m in InlineTable.Matches(cell))
+        {
+            var name = m.Groups[1].Value;
+            if (!IsTableName(name)) continue;
+
+            var before = cell[..m.Index];
+            var num = TitleNumber.Match(before);
+            if (!num.Success) continue;
+
+            // 编号右边到表名之间就是中文名；编号左边是上一格的残留
+            head = before[..num.Index].Trim();
+            chinese = before[(num.Index + num.Length)..].Trim().Trim(' ', '-', '_', ':', '：', '|', '、');
+
+            table = name;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryInlineTitle(string cell, out string table, out string chinese)    {
         table = "";
         chinese = "";
         if (cell.Length < 8) return false;
