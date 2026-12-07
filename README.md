@@ -273,6 +273,24 @@ DAPPTIME 预约时间 DATE  /               ICNRIS_APPOINT
 
 界面上会实时显示"已等了几秒"，不会再像卡死；识别完会写清楚用了多久、模型看了哪几张表、要它判断几个字段。
 
+### 方言跟着"这份字典是哪种库"走
+
+同一个口径在五种库里有五种写法，差在日期截断、时间相减和参数占位：
+
+| | Oracle | SQL Server | MySQL | PostgreSQL | SQLite |
+|---|---|---|---|---|---|
+| 两时间相差分钟 | `(b-a)*24*60` | `DATEDIFF(minute,a,b)` | `TIMESTAMPDIFF(MINUTE,a,b)` | `EXTRACT(EPOCH ...)` | `julianday(b)-julianday(a)` |
+| 截成 YYYY-MM | `TO_CHAR(x,'YYYY-MM')` | `CONVERT(varchar(7),x,120)` | `DATE_FORMAT(x,'%Y-%m')` | `TO_CHAR` | `strftime('%Y-%m',x)` |
+| 参数占位 | `:from` | `@from` | `@from` | `@from` | `@from` |
+
+这些表达式在**导入字典那天就固化进映射**了，运行期不再判断。所以导入时要选"这份字典是哪种库"（默认 Oracle，医院 RIS 基本都是）。
+
+踩过的坑：字典是 Oracle 医院的，当前数据源还停在演示库（SQLite），结果 `Dialect.MinutesBetween` 按 SQLite 出成了 `ROUND((julianday(a)-julianday(b))*1440,1)`，粘到 PL/SQL Developer 里直接 `ORA-00936: 缺失表达式`。现在三处一起改：
+
+- 导入窗口有「这份字典是哪种库」，识别时按它造方言，不再看当前选中哪个数据源；
+- 老映射补字段（`ProfileRepair.TopUp`）也按这份映射自己的库补，不会把 Oracle 的映射里混进 `julianday`；
+- 生成完再体检一次：SQL 里要是残留别的库的函数，说明里直接点名"⚠ 这条 SQL 里有 Oracle 不认的写法：julianday()"，不让人复制出去才发现报错。
+
 ---
 
 ## 离线包：一台机器出 SQL，另一台机器出报表
