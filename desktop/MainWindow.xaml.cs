@@ -82,6 +82,50 @@ public partial class MainWindow : Window
         return _mappings.All().FirstOrDefault(p => p.SourceId == src.Id) ?? _mappings.All().FirstOrDefault();
     }
 
+    /// <summary>
+    /// 存着的映射是几天前认的，字典后来又改过（比如把"阴阳性"那列补进去），
+    /// 就会出现"匹配到模板，但阳性标记还没对上"这种死路 —— 提示完了也没法操作。
+    /// 这里用字典重新认一遍，只补缺的，绝不改已有的。
+    /// </summary>
+    private MappingProfile? TopUpFromDict(MappingProfile? p, DataSourceDef src)
+    {
+        if (p == null) return null;
+        var dict = _schema is FallbackSchemaReader f ? f.Dict : null;
+        if (dict == null || dict.Tables.Count == 0) return p;
+
+        // 只有这套映射确实是用这份字典认的才补，免得把超声字典的表塞进演示库
+        var mine = p.Entities.Where(e => !string.IsNullOrWhiteSpace(e.Table)).Select(e => e.Table).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (mine.Count == 0) return p;
+        var overlap = dict.Tables.Any(t => mine.Contains(t.Name));
+        if (!overlap) return p;
+
+        var guess = ProfileGuesser.Guess(src, new DictSchemaReader(dict.Tables), p.Name, p.Code);
+        bool changed = false;
+
+        foreach (var em in guess.Entities)
+        {
+            var cur = p.Entities.FirstOrDefault(x => x.Entity == em.Entity);
+            if (cur == null) { p.Entities.Add(em); changed = true; continue; }
+
+            if (string.IsNullOrWhiteSpace(cur.Table) && !string.IsNullOrWhiteSpace(em.Table))
+            {
+                cur.Table = em.Table;
+                cur.Schema = em.Schema;
+                changed = true;
+            }
+            foreach (var kv in em.Fields)
+                if (string.IsNullOrWhiteSpace(cur.Fields.GetValueOrDefault(kv.Key)))
+                {
+                    cur.Fields[kv.Key] = kv.Value;
+                    changed = true;
+                }
+        }
+
+        if (!changed) return p;
+        try { _mappings.Save(p); } catch { /* 存不下也不影响本次使用 */ }
+        return p;
+    }
+
     // ---------------- 对话 ----------------
 
     private async void OnAsk(object sender, RoutedEventArgs e) => await AskAsync();
@@ -116,7 +160,7 @@ public partial class MainWindow : Window
         BtnAsk.Content = "生成中…";
         try
         {
-            var profile = CurrentProfile();
+            var profile = TopUpFromDict(CurrentProfile(), src);
             var ans = await Task.Run(() => _ai.AskAsync(q, src, _schema, profile));
 
             SqlBox.Text = ans.Sql;
@@ -184,6 +228,34 @@ public partial class MainWindow : Window
     // ---------------- 执行 ----------------
 
     private void OnRun(object sender, RoutedEventArgs e) => RunCurrent();
+
+    /// <summary>
+    /// 复制一份"拿去就能跑"的 SQL：日期换成字面量，参数占位按目标库的写法。
+    /// 实施常把 SQL 发给 DBA 或贴进 PL/SQL Developer，原样的 @from 那边不认。
+    /// </summary>
+    private void OnCopyRunSql(object sender, RoutedEventArgs e)
+    {
+        var sql = SqlBox.Text ?? "";
+        if (sql.Trim().Length == 0) return;
+
+        var provider = CurrentSource()?.Provider ?? DbProviders.Oracle;
+        var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, get) in _paramGetters) values[name] = get();
+
+        var runnable = SqlPortable.ToRunnable(sql, provider, values);
+        try
+        {
+            Clipboard.SetText(runnable);
+            AddChat("ReportBox",
+                $"已复制一份可执行 SQL（{DbProviders.Label(provider)}）：日期参数换成了字面量，" +
+                "粘到 PL/SQL Developer / SSMS 里直接跑就行。\n" +
+                "注意：这份日期是写死的，改了区间要重新复制；程序里试运行仍然走参数。", false);
+        }
+        catch (Exception ex)
+        {
+            AddChat("ReportBox", "复制到剪贴板失败：" + ex.Message, false);
+        }
+    }
 
     private Dictionary<string, string?> _lastRaw = new();
 

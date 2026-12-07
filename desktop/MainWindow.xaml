@@ -105,6 +105,9 @@
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Content="试运行" Click="OnRun" Padding="12,5" Background="#FFFFFF"
                                 BorderBrush="#E5E9F0" Cursor="Hand" />
+                        <Button Content="复制可执行 SQL" Click="OnCopyRunSql" Margin="8,0,0,0" Padding="12,5"
+                                Background="#FFFFFF" BorderBrush="#E5E9F0" Cursor="Hand"
+                                ToolTip="把日期参数换成字面量、绑定变量改成目标库的写法，粘到 PL/SQL Developer / SSMS 里就能直接跑" />
                         <Button Content="保存为报表" Click="OnSaveReport" Margin="8,0,0,0" Padding="12,5"
                                 Background="#FFFFFF" BorderBrush="#E5E9F0" Cursor="Hand" />
                         <Button Content="版式设计" Click="OnDesign" Margin="8,0,0,0" Padding="12,5"

@@ -354,7 +354,8 @@ public class AiService
             : SemanticCompiler.Compile(tpl.SqlText, profile, missing);
 
         var explain = missing.Count > 0
-            ? $"匹配到模板「{tpl.Name}」，但这些字段还没对上：{string.Join("、", missing)}。"
+            ? $"匹配到模板「{tpl.Name}」，但这些字段还没对上：{string.Join("、", missing)}。" +
+              "报表能出，缺的那几列会是空的。想补上就重新导入一次字典（会自动补，不用手填）。"
             : $"{prefix}「{tpl.Name}」生成。表名和列名来自数据字典识别结果，不是模型猜的。";
 
         // "4月的""上个月""今年"这类说法直接从需求里认，省得人再去点日期

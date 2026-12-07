@@ -131,6 +131,11 @@ public static class SelfTest
             log.AppendLine($"生成: 来自AI={answer.FromAi} 用时={sw.Elapsed.TotalSeconds:F1}秒 ({AiService.LastUsage})");
             log.AppendLine("— SQL —");
             log.AppendLine(answer.Sql);
+
+            // 界面上「复制可执行 SQL」走的就是这一段
+            var vals = answer.Raw ?? new Dictionary<string, string?>();
+            log.AppendLine("— 复制出去的可执行 SQL（Oracle）—");
+            log.AppendLine(SqlPortable.ToRunnable(answer.Sql, DbProviders.Oracle, vals));
         }
         catch (Exception ex)
         {
