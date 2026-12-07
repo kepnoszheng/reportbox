@@ -4,115 +4,403 @@ using ReportBox.Models;
 
 namespace ReportBox.Services;
 
+/// <summary>解析结果 + 给人看的提醒（哪张表可疑、有没有找到表头）。</summary>
+public sealed class DictParseResult
+{
+    public List<DictTable> Tables { get; } = new();
+    public List<string> Warnings { get; } = new();
+    public bool HeaderFound { get; set; }
+    /// <summary>是不是"每个单元格换一行"的复制结果（Word 里没框选整块表格时常这样）。</summary>
+    public bool CellPerLine { get; set; }
+    public int ColumnCount => Tables.Sum(t => t.Columns.Count);
+}
+
 /// <summary>
-/// 解析医院给的《数据字典》文档（从 Word 里全选复制出来的制表符文本，或 CSV）。
+/// 解析医院给的《数据字典》文档。不认"第几行第几列"，只认内容特征：
 ///
-/// 每张表的版式是固定的：
-///     ICNRIS_DENGJI_RUNPARAM            ← 标题：物理表名
-///     逻辑名 | 放射登记基础数据表 | 物理名 | ICNRIS_DENGJI_RUNPARAM | / | ...
-///     制作者 | 胡明星 | 制作日期 | 42179 | / ...
-///     更新者 | / | 更新日期 | / | ...
-///     表目录 | / | TableList | / | ...
-///     / | / | / | ...
-///     NO. | 字段名 | 数据类型 | 长度 | 整数位 | 小数位 | 允许空值 | 缺省值 | 备注
-///     1 | IID | NUMBER | 22 | 10 | 0 | N | &lt;Long&gt; | 自增长ID
+///   · 表名     —— 出现「物理名 / 表英文名」时取它后面那格；否则取形如 ICNRIS_XXX 的独立大写词
+///   · 中文表名 —— 「逻辑名 / 表中文名」后面那格
+///   · 表头     —— 连着出现 3 个以上「字段名 / 数据类型 / 长度 / 备注」这类词，顺序任意、缺列也行
+///   · 字段行   —— 序号（可有可无）+ 英文列名 + 类型（NUMBER / VARCHAR2 / DATE …）
 ///
-/// 这套文档比连库扫元数据还值钱：它带中文逻辑名和字段备注，语义是确定的，不用猜。
+/// 所以列顺序换了、少了某列、没有序号列、甚至整块表格复制成"一格一行"，都能读。
 /// </summary>
 public static class DictParser
 {
-    private static readonly Regex NumberCell = new(@"^\d+$");
-    private static readonly Regex TitleLike = new(@"^[A-Z][A-Z0-9_$#]{2,}$");
+    private static readonly Regex Ordinal = new(@"^\d{1,4}[.、．]?$");
+    private static readonly Regex Ident = new(@"^[A-Za-z][A-Za-z0-9_$#]{0,39}$");
+    private static readonly Regex Cjk = new(@"[\u4e00-\u9fa5]");
+    private static readonly Regex NumCell = new(@"^\d{1,6}$");
+    private static readonly Regex TypeLike = new(
+        @"^(NUMBER|NUMERIC|DECIMAL|DEC|DOUBLE|FLOAT|REAL|MONEY|INT|INTEGER|SMALLINT|BIGINT|TINYINT|" +
+        @"CHAR|NCHAR|VARCHAR2?|NVARCHAR2?|TEXT|NTEXT|STRING|CLOB|NCLOB|BLOB|RAW|LONG|" +
+        @"DATE|TIME|DATETIME2?|SMALLDATETIME|TIMESTAMP|BOOLEAN|BOOL|BIT|BYTE|JSON|XML|UUID|UNIQUEIDENTIFIER|ROWID|INTERVAL)\b",
+        RegexOptions.IgnoreCase);
 
-    public static List<DictTable> Parse(string text)
+    /// <summary>表头各列的叫法。</summary>
+    private static readonly Dictionary<string, string> HeadWords = new(StringComparer.OrdinalIgnoreCase)
     {
-        var tables = new List<DictTable>();
-        if (string.IsNullOrWhiteSpace(text)) return tables;
+        ["NO."] = "ord", ["NO"] = "ord", ["序号"] = "ord",
+        ["字段名"] = "name", ["字段名称"] = "name", ["字段"] = "name", ["列名"] = "name",
+        ["英文名"] = "name", ["字段英文名"] = "name", ["字段代码"] = "name", ["字段标识"] = "name",
+        ["数据类型"] = "type", ["类型"] = "type", ["字段类型"] = "type", ["数据格式"] = "type",
+        ["长度"] = "len", ["字段长度"] = "len", ["数据长度"] = "len", ["字节数"] = "len",
+        ["整数位"] = "prec", ["精度"] = "prec", ["整数长度"] = "prec",
+        ["小数位"] = "scale", ["小数"] = "scale", ["标度"] = "scale",
+        ["允许空值"] = "nullable", ["是否为空"] = "nullable", ["可空"] = "nullable",
+        ["空值"] = "nullable", ["是否允许空"] = "nullable", ["非空"] = "nullable",
+        ["缺省值"] = "default", ["默认值"] = "default", ["默认"] = "default",
+        ["备注"] = "comment", ["说明"] = "comment", ["描述"] = "comment", ["字段说明"] = "comment",
+        ["字段描述"] = "comment", ["中文名"] = "comment", ["中文名称"] = "comment",
+        ["字段中文名"] = "comment", ["注释"] = "comment", ["含义"] = "comment",
+    };
 
-        DictTable? cur = null;
-        bool inColumns = false;
-        string pendingTitle = "";
+    /// <summary>表级元信息标签：这些词后面的格子是"值"，不是字段。</summary>
+    private static readonly Dictionary<string, string> MetaWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["逻辑名"] = "logical", ["表中文名"] = "logical", ["表逻辑名"] = "logical", ["中文表名"] = "logical",
+        ["物理名"] = "physical", ["表英文名"] = "physical", ["表物理名"] = "physical", ["表名"] = "table",
+        ["制作者"] = "ignore", ["创建者"] = "ignore", ["更新者"] = "ignore", ["修改者"] = "ignore",
+        ["制作日期"] = "ignore", ["创建日期"] = "ignore", ["更新日期"] = "ignore", ["修改日期"] = "ignore",
+        ["表目录"] = "ignore", ["所属目录"] = "ignore", ["表空间"] = "ignore", ["数据库"] = "ignore",
+        ["所属模块"] = "ignore", ["模块"] = "ignore", ["版本"] = "ignore",
+    };
 
-        foreach (var rawLine in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
-        {
-            var line = rawLine.TrimEnd();
-            if (line.Trim().Length == 0) { inColumns = false; continue; }
+    private static readonly HashSet<string> Placeholders = new(StringComparer.OrdinalIgnoreCase)
+    { "", "/", "\\", "-", "--", "—", "——", "<Long>", "NULL", "N/A", "NA" };
 
-            var cells = line.Split('\t');
-            for (int i = 0; i < cells.Length; i++) cells[i] = Clean(cells[i]);
+    /// <summary>「逻辑名：预约表」这种标签和值挤在同一格的写法。</summary>
+    private static readonly Regex InlineLabel = new(
+        @"^\s*(逻辑名|表名|物理名|表中文名|表英文名|表逻辑名|中文表名)\s*[:：]\s*(.+)$",
+        RegexOptions.IgnoreCase);
 
-            // 单格行：多半是表标题（物理表名），先记着，等 逻辑名 行来了对上
-            if (cells.Length <= 1)
-            {
-                var t = cells[0];
-                if (TitleLike.IsMatch(t)) pendingTitle = t;
-                inColumns = false;
-                continue;
-            }
+    /// <summary>一个格子，以及它在原文里的行号（用来切字段行边界）。</summary>
+    private readonly record struct Tok(string S, int Row);
 
-            var first = cells[0];
+    public static List<DictTable> Parse(string? text) => ParseDetailed(text).Tables;
 
-            // 逻辑名行：这张表的表头信息
-            if (first == "逻辑名")
-            {
-                cur = NewTable(cells, pendingTitle);
-                tables.Add(cur);
-                inColumns = false;
-                pendingTitle = "";
-                continue;
-            }
+    public static DictParseResult ParseDetailed(string? text)
+    {
+        var res = new DictParseResult();
+        if (string.IsNullOrWhiteSpace(text)) return res;
 
-            // 列表头行：从这里开始是字段
-            if (first == "NO." || first == "NO" || first == "序号")
-            {
-                inColumns = true;
-                continue;
-            }
+        var (tokens, rowMode) = Tokenize(text, res);
+        Scan(tokens, rowMode, res);
 
-            if (inColumns && NumberCell.IsMatch(first))
-            {
-                var col = NewColumn(cells);
-                if (col != null)
-                {
-                    cur ??= CreateOrphan(pendingTitle, tables);
-                    cur.Columns.Add(col);
-                }
-            }
-        }
+        foreach (var t in res.Tables.Where(t => t.Columns.Count == 0).ToList())
+            res.Tables.Remove(t);
 
-        // 去掉没解析出字段的空表（文档里偶尔有只写了表名的孤立标题）
-        return tables.Where(t => t.Columns.Count > 0).ToList();
+        foreach (var t in res.Tables.Where(t => t.Columns.Count < 2).ToList())
+            res.Warnings.Add($"表 {t.Name} 只认到 {t.Columns.Count} 个字段，可能有合并单元格或跨页断行。");
+
+        foreach (var t in res.Tables.Where(t => !IsTableName(t.Name)).ToList())
+            res.Warnings.Add($"表「{t.Name}」没找到英文物理名，字段能用，但表名得手动改一下。");
+
+        if (res.Tables.Count == 0)
+            res.Warnings.Add("没解析出任何表。至少要能看到「英文列名 + 数据类型」成对出现。");
+        else if (!res.HeaderFound)
+            res.Warnings.Add("没找到「字段名 / 数据类型 / 备注」这类表头，是按列名和类型规律推测的，请对一下预览。");
+
+        return res;
     }
 
-    /// <summary>从 CSV 文件读：逗号分隔，支持双引号包裹和 "" 转义。</summary>
-    public static List<DictTable> ParseCsv(string csv)
+    // ── 第一步：切成格子流 ──────────────────────────────────────────────────
+
+    private static (List<Tok> Tokens, bool RowMode) Tokenize(string text, DictParseResult res)
+    {
+        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n')
+            .Split('\n')
+            .Select(Clean)
+            .Where(l => l.Length > 0)
+            .ToList();
+
+        var tokens = new List<Tok>();
+        int wideRows = 0;
+        for (int r = 0; r < lines.Count; r++)
+        {
+            var cells = lines[r].Split('\t');
+            if (cells.Length >= 3) wideRows++;
+            foreach (var raw in cells)
+            {
+                var c = Clean(raw);
+                // 「逻辑名：预约表」这种写在一格里的，拆成标签 + 值
+                var m = InlineLabel.Match(c);
+                if (m.Success)
+                {
+                    tokens.Add(new Tok(m.Groups[1].Value, r));
+                    tokens.Add(new Tok(m.Groups[2].Value.Trim(), r));
+                }
+                else tokens.Add(new Tok(c, r));
+            }
+        }
+
+        // 有制表符 → 行结构可信，切字段时按行断；否则（一格一行）只按序号/标签断
+        bool rowMode = wideRows >= 3 && wideRows * 2 >= lines.Count;
+        res.CellPerLine = !rowMode && lines.Count > 12;
+        return (tokens, rowMode);
+    }
+
+    // ── 第二步：按内容找表、找表头、找字段 ──────────────────────────────────
+
+    private static void Scan(List<Tok> tk, bool rowMode, DictParseResult res)
+    {
+        Dictionary<string, int>? header = null;   // 列含义 -> 该列在整行里的下标
+        DictTable? cur = null;
+        string pendingTitle = "";
+        string pendingLogical = "";
+        int i = 0;
+
+        while (i < tk.Count)
+        {
+            var t = tk[i].S;
+
+            // ① 表头行：连着好几个列名词，顺序不固定、缺列也认
+            if (HeadWords.ContainsKey(t))
+            {
+                var map = new Dictionary<string, int>();
+                int j = i;
+                while (j < tk.Count && HeadWords.TryGetValue(tk[j].S, out var canon))
+                {
+                    if (!map.ContainsKey(canon)) map[canon] = j - i;
+                    j++;
+                }
+                if (map.Count >= 3 && (map.ContainsKey("name") || map.ContainsKey("type")))
+                {
+                    header = map;
+                    res.HeaderFound = true;
+                    i = j;
+                    continue;
+                }
+            }
+
+            // ② 表级元信息：「逻辑名 | 放射检查机房表 | 物理名 | ICNRIS_CHECKROOM」
+            if (MetaWords.TryGetValue(t, out var kind))
+            {
+                var val = i + 1 < tk.Count ? tk[i + 1].S : "";
+                if (kind == "physical" || (kind == "table" && IsTableName(val)))
+                {
+                    cur = StartTable(res, cur, val, pendingLogical, pendingTitle);
+                    pendingTitle = "";
+                    pendingLogical = "";
+                }
+                else if (kind == "logical" || kind == "table")
+                {
+                    if (cur != null && cur.Columns.Count == 0 && cur.Comment.Length == 0) cur.Comment = val;
+                    else pendingLogical = val;
+                }
+                i += 2;   // 标签和它的值一起跳过，值不会被当成列名或表名
+                continue;
+            }
+
+            // ③ 字段行：序号（可选）+ 英文列名 + 数据类型
+            int nameAt = -1;
+            if (Ordinal.IsMatch(t) && i + 1 < tk.Count && LooksLikeColumnName(tk[i + 1].S))
+            {
+                bool typeAfter = i + 2 < tk.Count && LooksLikeType(tk[i + 2].S);
+                // 有表头时宽一点（列顺序可能被改过），但仍要求名字像列名，不能是 Y/N 这种标记
+                if (typeAfter || header != null) nameAt = i + 1;
+            }
+            else if (LooksLikeColumnName(t) && TypeWithinRow(tk, i, rowMode))
+            {
+                nameAt = i;   // 没有序号列也能读：同一行里出现英文名和数据类型就算字段
+            }
+
+            if (nameAt >= 0)
+            {
+                var cells = Collect(tk, nameAt, rowMode);
+                if (cells.Count >= 2)
+                {
+                    cur ??= StartTable(res, cur, pendingTitle, "", "");
+                    var col = BuildColumn(cells, header);
+                    if (col != null)
+                    {
+                        if (cur.Columns.Any(c => string.Equals(c.Name, col.Name, StringComparison.OrdinalIgnoreCase)))
+                            res.Warnings.Add($"{cur.Name} 里字段 {col.Name} 出现两次，已合并（多半是跨页）。");
+                        else
+                            cur.Columns.Add(col);
+                    }
+                    i = nameAt + cells.Count;
+                    continue;
+                }
+            }
+
+            // ④ 独立的大写词：表标题（下一段才是逻辑名/物理名）
+            if (IsTableName(t) && (cur == null || cur.Columns.Count > 0))
+            {
+                cur = null;
+                pendingTitle = t;
+                pendingLogical = "";
+                i++;
+                continue;
+            }
+
+            i++;
+        }
+    }
+
+    /// <summary>往后四格里有没有数据类型。有行结构时只看同一行，免得跨行误判。</summary>
+    private static bool TypeWithinRow(List<Tok> tk, int i, bool rowMode)
+    {
+        for (int j = i + 1; j < tk.Count && j <= i + 4; j++)
+        {
+            if (rowMode && tk[j].Row != tk[i].Row) return false;
+            if (LooksLikeType(tk[j].S)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>从列名往后收集这一行；有行结构时按行断，否则遇到下一个序号/标签就断。</summary>
+    private static List<string> Collect(List<Tok> tk, int start, bool rowMode)
+    {
+        var cells = new List<string> { tk[start].S };
+        for (int j = start + 1; j < tk.Count && cells.Count < 14; j++)
+        {
+            var v = tk[j].S;
+            if (rowMode && tk[j].Row != tk[start].Row) break;
+            if (HeadWords.ContainsKey(v) || MetaWords.ContainsKey(v)) break;
+            if (!rowMode && Ordinal.IsMatch(v) && j + 1 < tk.Count && LooksLikeColumnName(tk[j + 1].S)) break;
+            cells.Add(v);
+        }
+        return cells;
+    }
+
+    private static DictColumn? BuildColumn(List<string> cells, Dictionary<string, int>? header)
+    {
+        // cells[0] 就是列名；其它列按表头里的相对位置取，没有表头就按常见顺序
+        int nameIdx = header != null && header.TryGetValue("name", out var n) ? n : 1;
+        string Cell(string key, int fallbackOffset)
+        {
+            int idx = header != null && header.TryGetValue(key, out var h) ? h - nameIdx : fallbackOffset;
+            return idx >= 0 && idx < cells.Count ? cells[idx] : "";
+        }
+
+        var name = cells[0];
+        if (!Ident.IsMatch(name)) return null;
+
+        var type = BuildType(Cell("type", 1), Cell("len", 2), Cell("scale", 4), cells);
+        if (type.Length == 0)
+            type = cells.Skip(1).FirstOrDefault(LooksLikeType) ?? "";
+
+        var comment = Cell("comment", cells.Count - 1);
+        if (!HasText(comment)) comment = LastChinese(cells);
+
+        var nullableCell = Cell("nullable", 6);
+        var nullable = !(nullableCell is "N" or "n" or "否" or "NO" or "No" or "非空" or "0");
+
+        return new DictColumn
+        {
+            Name = name,
+            Type = type,
+            Nullable = nullable,
+            Comment = HasText(comment) ? comment : ""
+        };
+    }
+
+    /// <summary>类型 + 长度 + 小数位拼回完整写法：NUMBER(22) / VARCHAR2(40) / NUMBER(10,2)。</summary>
+    private static string BuildType(string baseType, string len, string scale, List<string> cells)
+    {
+        baseType = baseType.Trim();
+        if (baseType.Length == 0 || !LooksLikeType(baseType)) return "";
+        if (baseType.Contains('(') || baseType.Contains('（'))
+            return baseType.Replace('（', '(').Replace('）', ')').ToUpperInvariant();
+
+        if (!NumCell.IsMatch(len))
+        {
+            // 长度列没对上（表头换了叫法或缺列），就取类型后面第一个纯数字兜底
+            int at = cells.FindIndex(1, LooksLikeType);
+            if (at >= 0 && at + 1 < cells.Count && NumCell.IsMatch(cells[at + 1])) len = cells[at + 1];
+            else len = "";
+            if (at >= 0 && at + 2 < cells.Count && NumCell.IsMatch(cells[at + 2])) scale = cells[at + 2];
+        }
+
+        if (!NumCell.IsMatch(len) || len == "0") return baseType.ToUpperInvariant();
+
+        var s = NumCell.IsMatch(scale) && scale != "0" ? "," + scale : "";
+        return baseType.ToUpperInvariant() + "(" + len + s + ")";
+    }
+
+    private static bool LooksLikeType(string s) => s.Length > 0 && TypeLike.IsMatch(s);
+
+    /// <summary>像列名的词：英文标识符，至少两个字符，不是 Y/N 这种空值标记。</summary>
+    private static bool LooksLikeColumnName(string s) =>
+        s.Length >= 2 && Ident.IsMatch(s) && s is not ("Y" or "N" or "T" or "F" or "No" or "Yes" or "null");
+
+    /// <summary>表名长这样：全大写、带下划线、至少 4 个字符。字段名（IEXAM_IID 这种）也符合，所以只在"独立成行"时才当标题用。</summary>
+    private static bool IsTableName(string s)
+    {
+        if (s.Length < 4 || !s.Contains('_') || !Ident.IsMatch(s)) return false;
+        foreach (var ch in s)
+            if (ch >= 'a' && ch <= 'z') return false;
+        return true;
+    }
+
+    private static bool HasText(string s) => s.Length > 0 && !Placeholders.Contains(s);
+
+    private static string LastChinese(List<string> cells)
+    {
+        for (int i = cells.Count - 1; i >= 1; i--)
+            if (Cjk.IsMatch(cells[i]) && !Placeholders.Contains(cells[i]) && !HeadWords.ContainsKey(cells[i]))
+                return cells[i];
+        return "";
+    }
+
+    private static DictTable StartTable(DictParseResult res, DictTable? cur, string phys, string logical, string title)
+    {
+        // 上一张还空着（只有标题/逻辑名），补全它，别多造一张
+        if (cur != null && cur.Columns.Count == 0)
+        {
+            if (phys.Length > 0) cur.Name = phys;
+            if (logical.Length > 0) cur.Comment = logical;
+            return cur;
+        }
+
+        var name = phys.Length > 0 ? phys : title;
+        if (name.Length == 0) name = $"未命名表{res.Tables.Count + 1}";
+
+        var schema = "";
+        if (name.Contains('.'))
+        {
+            var parts = name.Split('.', 2);
+            schema = parts[0];
+            name = parts[1];
+        }
+
+        // 跨页重复出现同一张表：并到已有那张上
+        var exist = res.Tables.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (exist != null)
+        {
+            if (logical.Length > 0 && exist.Comment.Length == 0) exist.Comment = logical;
+            return exist;
+        }
+
+        var table = new DictTable { Name = name, Comment = logical, Schema = schema };
+        res.Tables.Add(table);
+        return table;
+    }
+
+    // ── CSV（从 Excel 粘过来） ───────────────────────────────────────────────
+
+    public static List<DictTable> ParseCsv(string csv) => ParseDetailed(CsvToTsv(csv)).Tables;
+
+    public static DictParseResult ParseCsvDetailed(string csv) => ParseDetailed(CsvToTsv(csv));
+
+    private static string CsvToTsv(string csv)
     {
         var sb = new StringBuilder();
-        bool inQuote = false;
         var field = new StringBuilder();
         var line = new List<string>();
+        bool inQuote = false;
 
-        void EndField()
-        {
-            line.Add(field.ToString());
-            field.Clear();
-        }
-        void EndLine()
-        {
-            EndField();
-            sb.Append(string.Join('\t', line)).Append('\n');
-            line.Clear();
-        }
+        void EndField() { line.Add(field.ToString()); field.Clear(); }
+        void EndLine() { EndField(); sb.Append(string.Join('\t', line)).Append('\n'); line.Clear(); }
 
         foreach (var ch in csv.Replace("\r\n", "\n"))
         {
             if (inQuote)
             {
-                if (ch == '"') inQuote = false;
-                else field.Append(ch);
+                if (ch == '"') inQuote = false; else field.Append(ch);
                 continue;
             }
-
             switch (ch)
             {
                 case '"': inQuote = true; break;
@@ -122,91 +410,12 @@ public static class DictParser
             }
         }
         if (field.Length > 0 || line.Count > 0) EndLine();
-
-        return Parse(sb.ToString());
-    }
-
-    private static DictTable NewTable(string[] cells, string pendingTitle)
-    {
-        var comment = cells.Length > 1 ? cells[1] : "";
-        var name = cells.Length > 3 ? cells[3] : "";
-
-        // 物理名没写时退回标题行；都没有就先用逻辑名占位，后面人工改
-        if (name.Length == 0) name = pendingTitle;
-        if (name.Length == 0) name = comment;
-
-        var t = new DictTable { Name = name, Comment = comment };
-
-        // 有的文档写成 schema.TABLE
-        if (name.Contains('.'))
-        {
-            var parts = name.Split('.', 2);
-            t.Schema = parts[0];
-            t.Name = parts[1];
-        }
-        return t;
-    }
-
-    private static DictTable CreateOrphan(string pendingTitle, List<DictTable> tables)
-    {
-        var t = new DictTable { Name = pendingTitle, Comment = "" };
-        tables.Add(t);
-        return t;
-    }
-
-    private static DictColumn? NewColumn(string[] cells)
-    {
-        var name = cells.Length > 1 ? cells[1] : "";
-        if (name.Length == 0 || name == "/") return null;
-
-        var type = BuildType(cells);
-        var nullable = cells.Length > 6 ? cells[6].ToUpperInvariant() != "N" : true;
-
-        // 备注在最后一列；有的文档列数不齐，从后往前找一个不是占位符的
-        var comment = "";
-        for (int i = cells.Length - 1; i >= 7; i--)
-        {
-            var v = cells[i];
-            if (v.Length > 0 && v != "/" && v != "<Long>") { comment = v; break; }
-        }
-
-        return new DictColumn { Name = name, Type = type, Nullable = nullable, Comment = comment };
-    }
-
-    /// <summary>数据类型 + 长度 + 整数位 + 小数位 拼回完整类型。</summary>
-    private static string BuildType(string[] cells)
-    {
-        string At(int i) => cells.Length > i ? cells[i] : "";
-
-        var baseType = At(2);
-        var len = At(3);
-        var scale = At(5);
-
-        if (baseType.Length == 0) return "";
-
-        var isNumeric = baseType is "NUMBER" or "NUMERIC" or "DECIMAL" or "INTEGER" or "INT";
-
-        if (isNumeric)
-        {
-            if (len.Length > 0 && NumberCell.IsMatch(len))
-            {
-                var s = scale.Length > 0 && NumberCell.IsMatch(scale) && scale != "0" ? "," + scale : "";
-                return baseType + "(" + len + s + ")";
-            }
-            return baseType;
-        }
-
-        if (baseType is "DATE" or "TIMESTAMP" or "CLOB" or "BLOB" or "TEXT" or "LONG") return baseType;
-
-        if (len.Length > 0 && NumberCell.IsMatch(len) && len != "0")
-            return baseType + "(" + len + ")";
-
-        return baseType;
+        return sb.ToString();
     }
 
     private static string Clean(string s) => s.Trim().Trim('\u00A0').Trim();
 
-    /// <summary>给界面看的摘要：前几张表是什么样。</summary>
+    /// <summary>给界面看的摘要。</summary>
     public static string Summary(List<DictTable> tables, int max = 5)
     {
         if (tables.Count == 0) return "没解析出任何表";

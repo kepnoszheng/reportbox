@@ -46,14 +46,9 @@ public partial class DictWindow : Window
         try
         {
             var text = ReadTextSmart(dlg.FileName);
-            SourceBox.Text = dlg.FileName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)
-                ? "(CSV 文件，直接点解析)"
-                : text;
-            if (dlg.FileName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
-            {
-                _tables = DictParser.ParseCsv(text);
-                ShowResult(_tables);
-            }
+            var isCsv = dlg.FileName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase);
+            SourceBox.Text = isCsv ? "(CSV 文件，直接点解析)" : text;
+            if (isCsv) ShowResult(DictParser.ParseCsvDetailed(text));
             if (string.IsNullOrWhiteSpace(NameBox.Text) || NameBox.Text.StartsWith("数据字典 "))
                 NameBox.Text = Path.GetFileNameWithoutExtension(dlg.FileName);
         }
@@ -77,11 +72,13 @@ public partial class DictWindow : Window
         try
         {
             var text = SourceBox.Text;
-            // 从 Excel 粘过来常常是逗号分隔，这里两种都试一遍，取解析出的表多的那种
-            var byTab = DictParser.Parse(text);
-            var byCsv = text.Contains(',') && !text.Contains('\t') ? DictParser.ParseCsv(text) : new List<DictTable>();
-            _tables = byCsv.Count > byTab.Count ? byCsv : byTab;
-            ShowResult(_tables);
+            // 从 Excel 粘过来常常是逗号分隔，两种都试一遍，取认出字段多的那种
+            var byTab = DictParser.ParseDetailed(text);
+            var byCsv = text.Contains(',') && !text.Contains('\t')
+                ? DictParser.ParseCsvDetailed(text)
+                : null;
+            var best = byCsv != null && byCsv.ColumnCount > byTab.ColumnCount ? byCsv : byTab;
+            ShowResult(best);
         }
         catch (Exception ex)
         {
@@ -89,19 +86,28 @@ public partial class DictWindow : Window
         }
     }
 
-    private void ShowResult(List<DictTable> tables)
+    private void ShowResult(DictParseResult res)
     {
-        TableGrid.ItemsSource = tables;
-        if (tables.Count == 0)
+        _tables = res.Tables;
+        TableGrid.ItemsSource = res.Tables;
+        if (res.Tables.Count == 0)
         {
-            PreviewHint.Text = "没解析出表。检查一下是不是少了「逻辑名 | 中文名 | 物理名 | 表名」这一行，或者表头不是「NO. 字段名 数据类型 …」。";
+            PreviewHint.Text = string.Join("\n", res.Warnings);
             BtnImport.IsEnabled = false;
             return;
         }
 
-        var noComment = tables.Count(t => t.Columns.All(c => c.Comment.Length == 0));
-        PreviewHint.Text = DictParser.Summary(tables) +
-                           (noComment > 0 ? $"\n注意：有 {noComment} 张表没有字段备注，识别会差一些。" : "");
+        var sb = new StringBuilder(DictParser.Summary(res.Tables));
+        if (res.CellPerLine)
+            sb.Append("\n（读到的是「每个单元格一行」的粘贴结果，已按内容拼回表格）");
+
+        var noComment = res.Tables.Count(t => t.Columns.All(c => c.Comment.Length == 0));
+        if (noComment > 0)
+            sb.Append($"\n注意：有 {noComment} 张表没有字段备注，识别会差一些。");
+
+        foreach (var w in res.Warnings.Take(6)) sb.Append("\n⚠ ").Append(w);
+
+        PreviewHint.Text = sb.ToString();
         BtnImport.IsEnabled = true;
     }
 

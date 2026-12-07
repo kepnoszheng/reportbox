@@ -323,6 +323,49 @@ NO.	字段名	数据类型	长度	整数位	小数位	允许空值	缺省值	备
                 TemplateLibrary.All().First(t => t.Code == "tpl-doctor-workload").SqlText, dictProfile, new List<string>());
             L($"字典出SQL: 含表={dictSql.Contains("BB_TEST_REPORT")}  含ZA列={dictSql.Contains("ZA")}");
 
+            // 版式不能被写死：换列顺序、没有序号列、冒号写一行、一格一行，都得读得出来
+            var altText = """
+ICNRIS_APPOINT
+逻辑名：预约表
+表名：ICNRIS_APPOINT
+字段名	备注	数据类型	长度
+CAPPID	预约号	NUMBER	22
+CPATNAME	患者姓名	VARCHAR2	40
+DAPPTIME	预约时间	DATE	/
+""";
+            var alt = DictParser.ParseDetailed(altText);
+            var at = alt.Tables.FirstOrDefault();
+            L($"换列序/无序号/冒号行: {at?.Name}（{at?.Comment}）{at?.Columns.Count} 字段；" +
+              $"{at?.Columns[1].Name} {at?.Columns[1].Type}「{at?.Columns[1].Comment}」；表头={alt.HeaderFound}");
+
+            // Word 里没框选整块表格，复制出来是"一格一行"
+            var flatText = """
+ICNRIS_ROOM
+逻辑名
+检查室
+物理名
+ICNRIS_ROOM
+NO.
+字段名
+数据类型
+长度
+备注
+1
+IROOMID
+NUMBER
+22
+检查室ID
+2
+CREMARK
+VARCHAR2
+100
+备注文字
+""";
+            var flat = DictParser.ParseDetailed(flatText);
+            var ft = flat.Tables.FirstOrDefault();
+            L($"一格一行: {ft?.Name}（{ft?.Comment}）{ft?.Columns.Count} 字段；" +
+              $"{ft?.Columns[1].Name} {ft?.Columns[1].Type}「{ft?.Columns[1].Comment}」；判定={flat.CellPerLine}");
+
             L("结果: 通过");
         }
         catch (Exception ex)
