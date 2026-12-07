@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -310,8 +311,121 @@ public partial class MainWindow : Window
         }
     }
 
-    private static string GuessTitle(string sql)
+    // ---------------- 离线包：这台机器出 SQL，那台机器出报表 ----------------
+
+    /// <summary>把当前 SQL（如果已有版式就一起带上）打包成一个文件，带到内网去执行。</summary>
+    private void OnExportPack(object sender, RoutedEventArgs e)
     {
+        var sql = SqlBox.Text.Trim();
+        if (sql.Length == 0) { MetaText.Text = "先有 SQL 才能打包"; return; }
+
+        var src = CurrentSource();
+        var name = InputDialog.Show(this, "导出离线包", "报表名字（内网导入后就用这个名字）", GuessTitle(sql));
+        if (string.IsNullOrWhiteSpace(name)) return;
+
+        try
+        {
+            // 同一条 SQL 若已经设计过版式，自动带进去；否则内网那边用默认版式
+            var same = _store.Reports().FirstOrDefault(r =>
+                r.SqlText.Trim() == sql && !string.IsNullOrWhiteSpace(r.LayoutJson));
+            var layout = same?.LayoutJson ?? "";
+            var paramJson = _store.ParamsJson(BuildParams(sql));
+
+            var pack = PackService.Build(name.Trim(), sql, layout, paramJson, src, _schema);
+            pack.Note = same != null ? $"版式取自「{same.Name}」" : "默认版式";
+
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "保存报表包",
+                FileName = SafeFileName(name.Trim()) + ".rbpack",
+                Filter = "ReportBox 报表包 (*.rbpack)|*.rbpack|所有文件 (*.*)|*.*"
+            };
+            if (dlg.ShowDialog() != true) return;
+
+            PackService.Save(pack, dlg.FileName);
+
+            var tables = pack.Tables.Count == 0 ? "没认出表名" : string.Join("、", pack.Tables.Select(t => t.Table));
+            AddChat("ReportBox",
+                $"已导出「{name.Trim()}」。\n依赖的表：{tables}\n" +
+                (layout.Length > 0 ? "版式已一起打包。\n" : "没找到对应版式，导入端会用默认版式。\n") +
+                "把这个 .rbpack 拷到内网机器，用「导入包」打开，校验过表结构就能跑。", false);
+            MetaText.Text = "已导出报表包：" + dlg.FileName;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "导出失败：\n" + ex.Message, "提示");
+        }
+    }
+
+    /// <summary>在内网机器上导入报表包：先核对表结构，再落成一张可执行的报表。</summary>
+    private void OnImportPack(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "导入报表包",
+            Filter = "ReportBox 报表包 (*.rbpack)|*.rbpack|所有文件 (*.*)|*.*"
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            var pack = PackService.Load(dlg.FileName);
+
+            if (PackService.HashOf(pack) != pack.Hash)
+                AddChat("ReportBox", "提示：这个包导出后被改过（指纹不符），按现在的内容执行。", false);
+
+            var src = CurrentSource();
+            var problems = PackService.Verify(pack, src == null ? null : _schema, src);
+
+            var tables = pack.Tables.Count == 0
+                ? "没认出表名"
+                : string.Join("、", pack.Tables.Select(t => t.Table));
+
+            if (problems.Count > 0)
+            {
+                var msg = "导入前核对了一下：\n\n· " + string.Join("\n· ", problems) +
+                          "\n\n仍要导入吗？（导入后可以改 SQL 适配）";
+                if (MessageBox.Show(this, msg, "表结构对不上", MessageBoxButton.YesNo, MessageBoxImage.Warning)
+                    != MessageBoxResult.Yes) return;
+            }
+
+            var code = "rpt-" + DateTime.Now.ToString("yyMMddHHmmss");
+            _store.Save(new ReportDef
+            {
+                Code = code,
+                Name = pack.Name,
+                Category = pack.Category,
+                Description = pack.Note,
+                SourceId = src?.Id ?? 0,
+                SqlText = pack.SqlText,
+                ParamJson = pack.ParamJson,
+                LayoutJson = pack.LayoutJson,
+                IsPublished = true
+            });
+
+            SqlBox.Text = pack.SqlText;
+            AddChat("ReportBox",
+                $"已导入「{pack.Name}」，用到的表：{tables}\n" +
+                (problems.Count == 0 ? "表结构对得上，可以直接试运行。" : "有 " + problems.Count + " 处要留意。"), false);
+            MetaText.Text = "已导入：" + pack.Name;
+
+            if (MessageBox.Show(this, "现在试运行一次，看看能不能出数？", "试运行",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+                RunCurrent();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "导入失败：\n" + ex.Message, "提示");
+        }
+    }
+
+    private static string SafeFileName(string s)
+    {
+        foreach (var c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
+        return s.Length == 0 ? "report" : s;
+    }
+
+    private static string GuessTitle(string sql)    {
         // 模板第一行注释常写成「标题：指标 / 指标 / 指标」，网页大标题只留前半句，
         // 否则会被 20 字截断成「...：报告数 / 阳性率 /」这种断尾。
         var m = System.Text.RegularExpressions.Regex.Match(sql, @"--\s*(.{2,24})");

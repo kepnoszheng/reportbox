@@ -419,6 +419,19 @@ NO.	字段名	数据类型	长度	整数位	小数位	允许空值	备注
             var back = store.GetDict(roundTrip.Id);
             L($"勾选回读: 存 {back?.Tables.Count} 张，参与 {back?.Tables.Count(t => t.Enabled)} 张");
 
+            // 离线包：这台机器出 SQL + 版式，拷到内网那台机器出报表
+            var pack = PackService.Build("医生工作量", aiSql, "", "", fakeSrc, dictReader);
+            var packFile = Path.Combine(AppEnv.DataDir, "selftest.rbpack");
+            PackService.Save(pack, packFile);
+            var packBack = PackService.Load(packFile);
+            var same = packBack.Name == pack.Name && packBack.SqlText == pack.SqlText
+                       && packBack.Hash == PackService.HashOf(packBack);
+            var okHere = PackService.Verify(packBack, dictReader, fakeSrc);
+            var okEmpty = PackService.Verify(packBack, new DictSchemaReader(new List<DictTable>()), fakeSrc);
+            L($"离线包: 依赖表={string.Join("/", packBack.Tables.Select(t => t.Table))} 往返一致={same}");
+            L($"  在字典型库上核对: 问题 {okHere.Count} 个；在空库上核对: 问题 {okEmpty.Count} 个" +
+              (okEmpty.Count > 0 ? $"（{okEmpty[0]}）" : ""));
+
             L("结果: 通过");
         }
         catch (Exception ex)

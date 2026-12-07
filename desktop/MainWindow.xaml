@@ -38,6 +38,12 @@
                     <Button x:Name="BtnDict" Content="字典" Click="OnImportDict" Margin="8,0,0,0"
                             Padding="10,5" Background="#1E293B" Foreground="#E2E8F0" BorderBrush="#334155"
                             ToolTip="导入医院给的数据字典，不连库也能识别表结构" />
+                    <Button x:Name="BtnExportPack" Content="导出包" Click="OnExportPack" Margin="8,0,0,0"
+                            Padding="10,5" Background="#1E293B" Foreground="#E2E8F0" BorderBrush="#334155"
+                            ToolTip="把当前 SQL 和版式打成一个文件，拷到内网机器去执行" />
+                    <Button x:Name="BtnImportPack" Content="导入包" Click="OnImportPack" Margin="8,0,0,0"
+                            Padding="10,5" Background="#1E293B" Foreground="#E2E8F0" BorderBrush="#334155"
+                            ToolTip="导入别人做好的报表包，核对表结构后直接执行" />
                     <Button x:Name="BtnAi" Content="AI 设置" Click="OnAiSettings" Margin="8,0,0,0"
                             Padding="10,5" Background="#1E293B" Foreground="#E2E8F0" BorderBrush="#334155" />
                 </StackPanel>
