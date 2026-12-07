@@ -14,7 +14,8 @@ public class DictSchemaReader : SchemaReader
 
     public DictSchemaReader(List<DictTable> tables)
     {
-        _tables = tables ?? new List<DictTable>();
+        // 只让勾上的表参与识别；没勾的留在字典里备查，但不喂给识别器和模型
+        _tables = (tables ?? new List<DictTable>()).Where(t => t.Enabled).ToList();
     }
 
     /// <summary>拿字典里的中文逻辑名和字段备注，给识别当额外的语义信号。</summary>

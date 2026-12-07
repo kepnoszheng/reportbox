@@ -93,7 +93,7 @@ public static class DictAiMapper
             return s;
         }
 
-        return dict.Where(t => t.Columns.Count > 0)
+        return dict.Where(t => t.Enabled && t.Columns.Count > 0)
             .Select(t => (Table: t, Score: Score(t)))
             .Where(x => x.Score > 0)
             .OrderByDescending(x => x.Score)

@@ -407,6 +407,18 @@ NO.	字段名	数据类型	长度	整数位	小数位	允许空值	备注
                 TemplateLibrary.All().First(t => t.Code == "tpl-doctor-workload").SqlText, aiProfile, new List<string>());
             L($"模型映射出SQL: 含BB_TEST_REPORT={aiSql.Contains("BB_TEST_REPORT")} 含ZA={aiSql.Contains("ZA")}");
 
+            // 勾选过滤：表没勾就不参与识别，也不该进上下文
+            var gatedTables = DictParser.Parse(dictText2);
+            gatedTables.ForEach(t => t.Enabled = false);
+            var gatedReader = new DictSchemaReader(gatedTables);
+            var gatedProfile = ProfileGuesser.Guess(fakeSrc, gatedReader, "勾选测试", "gated");
+            L($"勾选过滤: 解析出 {gatedTables.Count} 张，参与识别 {gatedReader.Tables(fakeSrc).Count} 张，" +
+              $"报告表={gatedProfile.Entity("report")?.Table ?? "(空)"}");
+
+            var roundTrip = store.SaveDict(new SchemaDict { Name = "勾选回读", Source = "selftest", Tables = gatedTables });
+            var back = store.GetDict(roundTrip.Id);
+            L($"勾选回读: 存 {back?.Tables.Count} 张，参与 {back?.Tables.Count(t => t.Enabled)} 张");
+
             L("结果: 通过");
         }
         catch (Exception ex)

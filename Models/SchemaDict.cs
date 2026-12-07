@@ -13,6 +13,9 @@ public class DictTable
 
     public string Schema { get; set; } = "";
     public List<DictColumn> Columns { get; set; } = new();
+
+    /// <summary>是否参与识别。字典里常常几百张表，只勾真正用得上的那十几张。</summary>
+    public bool Enabled { get; set; } = true;
 }
 
 public class DictColumn
