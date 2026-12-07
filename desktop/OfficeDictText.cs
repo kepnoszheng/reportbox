@@ -24,17 +24,16 @@ public static class OfficeDictText
 
     public static string Extract(string path)
     {
-        if (path.EndsWith(".docx", StringComparison.OrdinalIgnoreCase)) return FromDocx(path);
+        if (path.EndsWith(".docx", StringComparison.OrdinalIgnoreCase)) return ExtractDocx(path);
         if (path.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase)) return FromXlsx(path);
-        throw new NotSupportedException("只认 .docx / .xlsx。老格式 .doc / .xls 请在 Office 里另存为新格式。");
+            || path.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase)) return ExtractXlsx(path);
+        throw new NotSupportedException("只认 .docx / .xlsx。其它格式请走 DictFileText。");
     }
 
     // ── Word ──────────────────────────────────────────────────────────────
 
-    private static string FromDocx(string path)
-    {
-        using var zip = ZipFile.OpenRead(path);
+    public static string ExtractDocx(string path)
+    {        using var zip = ZipFile.OpenRead(path);
         var entry = zip.GetEntry("word/document.xml")
             ?? throw new InvalidOperationException("这个文件里没有 Word 正文，可能不是 .docx。");
         using var st = entry.Open();
@@ -105,7 +104,7 @@ public static class OfficeDictText
 
     // ── Excel ─────────────────────────────────────────────────────────────
 
-    private static string FromXlsx(string path)
+    public static string ExtractXlsx(string path)
     {
         using var zip = ZipFile.OpenRead(path);
         var shared = new List<string>();

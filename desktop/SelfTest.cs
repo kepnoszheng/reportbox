@@ -30,10 +30,17 @@ public static class SelfTest
                 text = OfficeDictText.Extract(path);
                 log.AppendLine($"抽取: {text.Length} 字 / {text.Split('\n').Count(l => l.Trim().Length > 0)} 行");
             }
-            else
+            else if (Path.GetExtension(path).ToLowerInvariant() is ".txt" or ".csv")
             {
                 text = File.ReadAllText(path, Encoding.UTF8);
                 log.AppendLine($"读取: {text.Length} 字");
+            }
+            else
+            {
+                // 其余一律走"看文件头"的统一入口：.doc 可能是 RTF / HTML / 真二进制
+                DictFileText.Sniff(path, out var why);
+                text = DictFileText.Extract(path, out var kind);
+                log.AppendLine($"识别: {why} → {kind}；抽出 {text.Length} 字 / {text.Split('\n').Count(l => l.Trim().Length > 0)} 行");
             }
 
             var res = DictParser.ParseDetailed(text);
@@ -515,6 +522,23 @@ NO.	字段名	数据类型	长度	整数位	小数位	允许空值	备注
             L($"Excel 字典: {xlsxRes.Tables.Count} 张 / {xt?.Name}（{xt?.Comment}）{xt?.Columns.Count} 字段；" +
               $"{xt?.Columns.FirstOrDefault()?.Name}「{xt?.Columns.FirstOrDefault()?.Comment}」");
 
+            // 医院给的 .doc 常常是 HTML / RTF 改的扩展名，两种情况都要认
+            var htmlDoc = Path.Combine(AppEnv.DataDir, "selftest-dict-doc.html.doc");
+            WriteTestHtmlAsDoc(htmlDoc);
+            DictFileText.Sniff(htmlDoc, out var htmlWhy);
+            var htmlRes = DictParser.ParseDetailed(DictFileText.Extract(htmlDoc, out _));
+            var ht = htmlRes.Tables.FirstOrDefault();
+            L($"伪装成 .doc 的 HTML: 识别={htmlWhy}；{htmlRes.Tables.Count} 张 / {ht?.Name}（{ht?.Comment}）" +
+              $"{ht?.Columns.Count} 字段；{ht?.Columns.FirstOrDefault()?.Name}「{ht?.Columns.FirstOrDefault()?.Comment}」");
+
+            var rtfDoc = Path.Combine(AppEnv.DataDir, "selftest-dict.rtf");
+            WriteTestRtf(rtfDoc);
+            DictFileText.Sniff(rtfDoc, out var rtfWhy);
+            var rtfRes = DictParser.ParseDetailed(DictFileText.Extract(rtfDoc, out _));
+            var rtfT = rtfRes.Tables.FirstOrDefault();
+            L($"RTF 字典: 识别={rtfWhy}；{rtfRes.Tables.Count} 张 / {rtfT?.Name}（{rtfT?.Comment}）" +
+              $"{rtfT?.Columns.Count} 字段；{rtfT?.Columns.FirstOrDefault()?.Name}「{rtfT?.Columns.FirstOrDefault()?.Comment}」");
+
             // 勾选过滤：表没勾就不参与识别，也不该进上下文
             var gatedTables = DictParser.Parse(dictText2);
             gatedTables.ForEach(t => t.Enabled = false);
@@ -566,6 +590,52 @@ NO.	字段名	数据类型	长度	整数位	小数位	允许空值	备注
     }
 
     // ── 造两个最小的 Office 文件（不依赖装 Office，zip 里塞 XML 就行）──
+
+    /// <summary>伪装成 .doc 的 HTML（GB2312 编码，医院导出的常见形态）。</summary>
+    private static void WriteTestHtmlAsDoc(string path)
+    {
+        var html = """
+        <html><head><meta http-equiv="Content-Type" content="text/html; charset=gb2312"></head><body>
+        <p>1.31 放射检查表 ICNRIS_EXAM</p>
+        <table border="1">
+        <tr><td>NO.</td><td>字段名</td><td>数据类型</td><td>长度</td><td>备注</td></tr>
+        <tr><td>1</td><td>IEXAM_IID</td><td>NUMBER</td><td>22</td><td>检查ID</td></tr>
+        <tr><td>2</td><td>CACCNO</td><td>VARCHAR2</td><td>20</td><td>检查号</td></tr>
+        <tr><td>3</td><td>DEXAMTIME</td><td>DATE</td><td></td><td>检查时间</td></tr>
+        </table>
+        </body></html>
+        """;
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        File.WriteAllBytes(path, Encoding.GetEncoding("gb2312").GetBytes(html));
+    }
+
+    /// <summary>RTF 里的一张表（控制字 + GBK 十六进制转义）。</summary>
+    private static void WriteTestRtf(string path)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var gbk = Encoding.GetEncoding(936);
+        string Esc(string s) => string.Concat(gbk.GetBytes(s).Select(b => $"\\'{b:x2}"));
+
+        var rows = new[]
+        {
+            new[] { "NO.", "字段名", "数据类型", "备注" },
+            new[] { "1", "CBGYSXM", "VARCHAR2", "报告医生姓名" },
+            new[] { "2", "DBGSJ", "DATE", "报告时间" },
+            new[] { "3", "IXGCS", "NUMBER", "修改次数" }
+        };
+
+        var sb = new StringBuilder(@"{\rtf1\ansi\ansicpg936\deff0{\fonttbl{\f0\fnil\fcharset134 SimSun;}}");
+        sb.Append(@"\pard ").Append(Esc("1.32 放射报告表 ICNRIS_REPORT")).Append(@"\par ");
+        foreach (var r in rows)
+        {
+            sb.Append(@"\trowd");
+            for (int i = 1; i <= r.Length; i++) sb.Append(@"\cellx").Append(i * 1200);
+            foreach (var c in r) sb.Append(@"\pard\intbl ").Append(Esc(c)).Append(@"\cell");
+            sb.Append(@"\row ");
+        }
+        sb.Append('}');
+        File.WriteAllText(path, sb.ToString(), Encoding.ASCII);
+    }
 
     private static void WriteTestDocx(string path)
     {
