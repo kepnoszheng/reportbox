@@ -432,6 +432,18 @@ NO.	字段名	数据类型	长度	整数位	小数位	允许空值	备注
             L($"  在字典型库上核对: 问题 {okHere.Count} 个；在空库上核对: 问题 {okEmpty.Count} 个" +
               (okEmpty.Count > 0 ? $"（{okEmpty[0]}）" : ""));
 
+            // 报表集：多张打包，字段对照一起带，单张包也能用同一个入口读
+            var pack2 = PackService.Build("审核医生工作量", aiSql, "", "", fakeSrc, dictReader);
+            var bundle = PackService.BuildBundle("放射报表集", new[] { pack, pack2 }, null);
+            var bundleFile = Path.Combine(AppEnv.DataDir, "selftest-bundle.rbpack");
+            PackService.SaveBundle(bundle, bundleFile);
+
+            var bundleBack = PackService.LoadAny(bundleFile);
+            var singleBack = PackService.LoadAny(packFile);
+            L($"报表集: 张数={bundleBack.Reports.Count} 去重表数={bundleBack.TableCount} " +
+              $"往返一致={bundleBack.Hash == PackService.HashOf(bundleBack)}");
+            L($"  单张包兼容: {singleBack.Reports.Count} 张；核对问题 {PackService.Verify(bundleBack, dictReader, fakeSrc).Count} 个");
+
             L("结果: 通过");
         }
         catch (Exception ex)

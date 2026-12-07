@@ -320,29 +320,71 @@ public partial class MainWindow : Window
         if (sql.Length == 0) { MetaText.Text = "先有 SQL 才能打包"; return; }
 
         var src = CurrentSource();
-        var name = InputDialog.Show(this, "导出离线包", "报表名字（内网导入后就用这个名字）", GuessTitle(sql));
+        var saved = _store.Reports();
+
+        // 一张还是全部：上线一个模块常常十几张一起交
+        var scope = MessageBoxResult.No;
+        if (saved.Count > 0 && sql.Length > 0)
+        {
+            scope = MessageBox.Show(this,
+                $"导出的范围？\n\n「是」＝ 只导当前这一张\n「否」＝ 已保存的 {saved.Count} 张一起打包成报表集",
+                "导出范围", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            if (scope == MessageBoxResult.Cancel) return;
+        }
+
+        var all = scope == MessageBoxResult.No && saved.Count > 0;
+
+        var name = InputDialog.Show(this, all ? "导出报表集" : "导出离线包",
+            all ? "报表集名字（内网导入时显示）" : "报表名字（内网导入后就用这个名字）",
+            all ? "报表集 " + DateTime.Now.ToString("yyyy-MM-dd") : GuessTitle(sql));
         if (string.IsNullOrWhiteSpace(name)) return;
 
         try
         {
-            // 同一条 SQL 若已经设计过版式，自动带进去；否则内网那边用默认版式
-            var same = _store.Reports().FirstOrDefault(r =>
-                r.SqlText.Trim() == sql && !string.IsNullOrWhiteSpace(r.LayoutJson));
+            var profile = src == null ? null : _mappings.All().FirstOrDefault(p => p.SourceId == src.Id);
+
+            if (all)
+            {
+                var packs = saved.Select(r => PackService.Build(
+                    r.Name, r.SqlText, r.LayoutJson, r.ParamJson, src, _schema, r.Description)).ToList();
+                var bundle = PackService.BuildBundle(name.Trim(), packs, profile);
+
+                var dlg0 = new Microsoft.Win32.SaveFileDialog
+                {
+                    Title = "保存报表集",
+                    FileName = SafeFileName(name.Trim()) + ".rbpack",
+                    Filter = "ReportBox 报表包/集 (*.rbpack)|*.rbpack|所有文件 (*.*)|*.*"
+                };
+                if (dlg0.ShowDialog() != true) return;
+                PackService.SaveBundle(bundle, dlg0.FileName);
+
+                var withLayout = packs.Count(p => !string.IsNullOrWhiteSpace(p.LayoutJson));
+                AddChat("ReportBox",
+                    $"已导出报表集「{name.Trim()}」：{packs.Count} 张报表，涉及 {bundle.TableCount} 张表，" +
+                    $"{withLayout} 张带版式。\n" +
+                    (profile != null ? $"字段对照「{profile.Name}」也一起打包了。\n" : "") +
+                    "拷到内网机器，「导入包」一次全部就位。", false);
+                MetaText.Text = "已导出报表集：" + dlg0.FileName;
+                return;
+            }
+
+            // 单张：同一条 SQL 若已经设计过版式，自动带进去
+            var same = saved.FirstOrDefault(r => r.SqlText.Trim() == sql && !string.IsNullOrWhiteSpace(r.LayoutJson));
             var layout = same?.LayoutJson ?? "";
             var paramJson = _store.ParamsJson(BuildParams(sql));
 
-            var pack = PackService.Build(name.Trim(), sql, layout, paramJson, src, _schema);
-            pack.Note = same != null ? $"版式取自「{same.Name}」" : "默认版式";
+            var pack = PackService.Build(name.Trim(), sql, layout, paramJson, src, _schema,
+                same != null ? $"版式取自「{same.Name}」" : "默认版式");
+            var bundle1 = PackService.BuildBundle(name.Trim(), new[] { pack }, profile);
 
             var dlg = new Microsoft.Win32.SaveFileDialog
             {
                 Title = "保存报表包",
                 FileName = SafeFileName(name.Trim()) + ".rbpack",
-                Filter = "ReportBox 报表包 (*.rbpack)|*.rbpack|所有文件 (*.*)|*.*"
+                Filter = "ReportBox 报表包/集 (*.rbpack)|*.rbpack|所有文件 (*.*)|*.*"
             };
             if (dlg.ShowDialog() != true) return;
-
-            PackService.Save(pack, dlg.FileName);
+            PackService.SaveBundle(bundle1, dlg.FileName);
 
             var tables = pack.Tables.Count == 0 ? "没认出表名" : string.Join("、", pack.Tables.Select(t => t.Table));
             AddChat("ReportBox",
@@ -357,59 +399,90 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>在内网机器上导入报表包：先核对表结构，再落成一张可执行的报表。</summary>
+    /// <summary>在内网机器上导入报表包/集：先核对表结构，再落成可执行的报表。</summary>
     private void OnImportPack(object sender, RoutedEventArgs e)
     {
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
             Title = "导入报表包",
-            Filter = "ReportBox 报表包 (*.rbpack)|*.rbpack|所有文件 (*.*)|*.*"
+            Filter = "ReportBox 报表包/集 (*.rbpack)|*.rbpack|所有文件 (*.*)|*.*"
         };
         if (dlg.ShowDialog() != true) return;
 
         try
         {
-            var pack = PackService.Load(dlg.FileName);
+            var bundle = PackService.LoadAny(dlg.FileName);
+            if (bundle.Reports.Count == 0) { MetaText.Text = "包里没有报表"; return; }
 
-            if (PackService.HashOf(pack) != pack.Hash)
+            if (PackService.HashOf(bundle) != bundle.Hash)
                 AddChat("ReportBox", "提示：这个包导出后被改过（指纹不符），按现在的内容执行。", false);
 
             var src = CurrentSource();
-            var problems = PackService.Verify(pack, src == null ? null : _schema, src);
+            var problems = PackService.Verify(bundle, src == null ? null : _schema, src);
 
-            var tables = pack.Tables.Count == 0
-                ? "没认出表名"
-                : string.Join("、", pack.Tables.Select(t => t.Table));
+            var what = bundle.Reports.Count == 1 ? $"报表「{bundle.Name}」" : $"报表集「{bundle.Name}」（{bundle.Reports.Count} 张）";
 
             if (problems.Count > 0)
             {
-                var msg = "导入前核对了一下：\n\n· " + string.Join("\n· ", problems) +
+                var msg = $"导入前核对了一下 {what}：\n\n· " + string.Join("\n· ", problems) +
                           "\n\n仍要导入吗？（导入后可以改 SQL 适配）";
                 if (MessageBox.Show(this, msg, "表结构对不上", MessageBoxButton.YesNo, MessageBoxImage.Warning)
                     != MessageBoxResult.Yes) return;
             }
 
-            var code = "rpt-" + DateTime.Now.ToString("yyMMddHHmmss");
-            _store.Save(new ReportDef
+            // 包里带了字段对照，而当前库还没识别过，就顺手装上
+            var importedProfile = false;
+            if (bundle.ProfileJson.Length > 0 && src != null &&
+                _mappings.All().All(p => p.SourceId != src.Id))
             {
-                Code = code,
-                Name = pack.Name,
-                Category = pack.Category,
-                Description = pack.Note,
-                SourceId = src?.Id ?? 0,
-                SqlText = pack.SqlText,
-                ParamJson = pack.ParamJson,
-                LayoutJson = pack.LayoutJson,
-                IsPublished = true
-            });
+                if (MessageBox.Show(this,
+                        $"包里带了字段对照「{bundle.ProfileName}」，当前数据源还没有。\n装上吗？（省掉重新识别）",
+                        "字段对照", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+                {
+                    var p = System.Text.Json.JsonSerializer.Deserialize<MappingProfile>(bundle.ProfileJson);
+                    if (p != null)
+                    {
+                        p.Id = 0;
+                        p.SourceId = src.Id;
+                        p.Code = "profile-" + src.Id + "-pack";
+                        _mappings.Save(p);
+                        importedProfile = true;
+                    }
+                }
+            }
 
-            SqlBox.Text = pack.SqlText;
-            AddChat("ReportBox",
-                $"已导入「{pack.Name}」，用到的表：{tables}\n" +
-                (problems.Count == 0 ? "表结构对得上，可以直接试运行。" : "有 " + problems.Count + " 处要留意。"), false);
-            MetaText.Text = "已导入：" + pack.Name;
+            var stamp = DateTime.Now.ToString("yyMMddHHmmss");
+            var i = 0;
+            foreach (var rep in bundle.Reports)
+            {
+                i++;
+                _store.Save(new ReportDef
+                {
+                    Code = "rpt-" + stamp + (i > 1 ? "-" + i : ""),
+                    Name = rep.Name,
+                    Category = rep.Category,
+                    Description = rep.Note,
+                    SourceId = src?.Id ?? 0,
+                    SqlText = rep.SqlText,
+                    ParamJson = rep.ParamJson,
+                    LayoutJson = rep.LayoutJson,
+                    IsPublished = true
+                });
+            }
 
-            if (MessageBox.Show(this, "现在试运行一次，看看能不能出数？", "试运行",
+            var first = bundle.Reports[0];
+            SqlBox.Text = first.SqlText;
+
+            var sb = new StringBuilder();
+            sb.Append($"已导入 {what}。");
+            if (importedProfile) sb.Append("字段对照也装上了。");
+            sb.Append('\n').Append(problems.Count == 0
+                ? "表结构对得上，可以直接跑。"
+                : $"有 {problems.Count} 处要留意：{problems[0]}");
+            AddChat("ReportBox", sb.ToString(), false);
+            MetaText.Text = $"已导入 {bundle.Reports.Count} 张报表";
+
+            if (MessageBox.Show(this, "现在试运行第一张，看看能不能出数？", "试运行",
                     MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
                 RunCurrent();
         }

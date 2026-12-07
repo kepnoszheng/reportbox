@@ -45,6 +45,29 @@ public class PackTable
     public List<string> Columns { get; set; } = new();
 }
 
+/// <summary>
+/// 报表集：一个包里装多张报表，还能带上字段对照（映射）。
+/// 上线一个模块常常是十几张报表一起交，不用一个一个导。
+/// </summary>
+public class ReportBundle
+{
+    public string Kind { get; set; } = "reportbox.bundle";
+    public int Version { get; set; } = 1;
+    public string Name { get; set; } = "";
+    public string Note { get; set; } = "";
+    public string CreatedAt { get; set; } = "";
+    public string Hash { get; set; } = "";
+
+    public List<ReportPack> Reports { get; set; } = new();
+
+    /// <summary>字段对照（逻辑字段 → 物理表列）。同厂商的医院可以直接复用，省掉识别。</summary>
+    public string ProfileJson { get; set; } = "";
+    public string ProfileName { get; set; } = "";
+
+    public int TableCount => Reports.SelectMany(r => r.Tables).Select(t => t.Table)
+        .Distinct(StringComparer.OrdinalIgnoreCase).Count();
+}
+
 public static class PackService
 {
     private static readonly JsonSerializerOptions Json = new()
@@ -132,6 +155,95 @@ public static class PackService
 
     public static void Save(ReportPack pack, string path) =>
         File.WriteAllText(path, JsonSerializer.Serialize(pack, Json), new UTF8Encoding(false));
+
+    // ── 报表集 ────────────────────────────────────────────────────────────
+
+    public static ReportBundle BuildBundle(string name, IEnumerable<ReportPack> reports,
+        MappingProfile? profile = null, string note = "")
+    {
+        var bundle = new ReportBundle
+        {
+            Name = name ?? "",
+            Note = note ?? "",
+            CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+            Reports = reports.ToList()
+        };
+
+        if (profile != null)
+        {
+            bundle.ProfileJson = JsonSerializer.Serialize(profile, Json);
+            bundle.ProfileName = profile.Name;
+        }
+
+        bundle.Hash = HashOf(bundle);
+        return bundle;
+    }
+
+    public static string HashOf(ReportBundle b)
+    {
+        var raw = b.Name + "\n" + string.Join("\n", b.Reports.Select(r => r.Hash)) + "\n" + b.ProfileJson;
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
+        return Convert.ToHexString(bytes)[..16].ToLowerInvariant();
+    }
+
+    public static void SaveBundle(ReportBundle bundle, string path) =>
+        File.WriteAllText(path, JsonSerializer.Serialize(bundle, Json), new UTF8Encoding(false));
+
+    /// <summary>单张报表包和报表集用同一个入口读：单张会被包成只有一张的集合。</summary>
+    public static ReportBundle LoadAny(string path)
+    {
+        var text = File.ReadAllText(path, Encoding.UTF8);
+
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            var kind = doc.RootElement.TryGetProperty("Kind", out var k) ? k.GetString() : null;
+
+            if (kind == "reportbox.pack")
+            {
+                var one = JsonSerializer.Deserialize<ReportPack>(text)
+                          ?? throw new BusinessException("报表包是空的。");
+                return new ReportBundle
+                {
+                    Name = one.Name,
+                    Note = one.Note,
+                    CreatedAt = one.CreatedAt,
+                    Hash = HashOf(new ReportBundle { Name = one.Name, Reports = { one } }),
+                    Reports = { one }
+                };
+            }
+
+            var bundle = JsonSerializer.Deserialize<ReportBundle>(text);
+            if (bundle == null || bundle.Kind != "reportbox.bundle")
+                throw new BusinessException("这个文件不是 ReportBox 的报表包或报表集。");
+            if (bundle.Version > 1)
+                throw new BusinessException($"报表集版本 {bundle.Version} 比当前程序新，升级 ReportBox 再导入。");
+            return bundle;
+        }
+        catch (JsonException)
+        {
+            throw new BusinessException("这个文件读不出 JSON，可能不是报表包。");
+        }
+    }
+
+    /// <summary>整个报表集一次性核对：所有报表的表列并起来查，重复的只报一次。</summary>
+    public static List<string> Verify(ReportBundle bundle, SchemaReader? reader, DataSourceDef? src)
+    {
+        var merged = new ReportPack
+        {
+            Name = bundle.Name,
+            Tables = bundle.Reports.SelectMany(r => r.Tables)
+                .GroupBy(t => t.Table, StringComparer.OrdinalIgnoreCase)
+                .Select(g => new PackTable
+                {
+                    Table = g.Key,
+                    Comment = g.First().Comment,
+                    Columns = g.SelectMany(x => x.Columns).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+                })
+                .ToList()
+        };
+        return Verify(merged, reader, src);
+    }
 
     public static ReportPack Load(string path)
     {
