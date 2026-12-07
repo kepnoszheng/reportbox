@@ -96,6 +96,15 @@ public static class SelfTest
             var (ctx, tables) = SchemaContext.Build(src, reader, rule, question);
             log.AppendLine($"问题: {question}");
 
+            // 模拟"旧映射"：把 2.8.1 之前那份缺阳性标记的映射还原出来，看能不能自己补回去
+            var stale = ProfileGuesser.Guess(src, reader, "旧映射", "ai-dict");
+            foreach (var em in stale.Entities) em.Fields.Remove("positive_flag");
+            var (before, _) = stale.Progress();
+            var repaired = ProfileRepair.TopUp(stale,
+                new SchemaDict { Name = "测试", Tables = parsed.Tables }, src);
+            var (after, _) = stale.Progress();
+            log.AppendLine($"旧映射修复: 补前 {before}/34，补后 {after}/34，有改动={repaired}");
+
             // 模板能不能直接编译出完整 SQL（缺哪个字段一眼看到）
             foreach (var em in rule.Entities.Where(e => !string.IsNullOrWhiteSpace(e.Table)))
                 log.AppendLine($"识别: {em.Entity} -> {em.Table} | " +

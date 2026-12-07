@@ -82,46 +82,12 @@ public partial class MainWindow : Window
         return _mappings.All().FirstOrDefault(p => p.SourceId == src.Id) ?? _mappings.All().FirstOrDefault();
     }
 
-    /// <summary>
-    /// 存着的映射是几天前认的，字典后来又改过（比如把"阴阳性"那列补进去），
-    /// 就会出现"匹配到模板，但阳性标记还没对上"这种死路 —— 提示完了也没法操作。
-    /// 这里用字典重新认一遍，只补缺的，绝不改已有的。
-    /// </summary>
+    /// <summary>存着的映射可能是几天前认的，字典改过就落后了。提问前顺手补齐缺的字段。</summary>
     private MappingProfile? TopUpFromDict(MappingProfile? p, DataSourceDef src)
     {
         if (p == null) return null;
         var dict = _schema is FallbackSchemaReader f ? f.Dict : null;
-        if (dict == null || dict.Tables.Count == 0) return p;
-
-        // 只有这套映射确实是用这份字典认的才补，免得把超声字典的表塞进演示库
-        var mine = p.Entities.Where(e => !string.IsNullOrWhiteSpace(e.Table)).Select(e => e.Table).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (mine.Count == 0) return p;
-        var overlap = dict.Tables.Any(t => mine.Contains(t.Name));
-        if (!overlap) return p;
-
-        var guess = ProfileGuesser.Guess(src, new DictSchemaReader(dict.Tables), p.Name, p.Code);
-        bool changed = false;
-
-        foreach (var em in guess.Entities)
-        {
-            var cur = p.Entities.FirstOrDefault(x => x.Entity == em.Entity);
-            if (cur == null) { p.Entities.Add(em); changed = true; continue; }
-
-            if (string.IsNullOrWhiteSpace(cur.Table) && !string.IsNullOrWhiteSpace(em.Table))
-            {
-                cur.Table = em.Table;
-                cur.Schema = em.Schema;
-                changed = true;
-            }
-            foreach (var kv in em.Fields)
-                if (string.IsNullOrWhiteSpace(cur.Fields.GetValueOrDefault(kv.Key)))
-                {
-                    cur.Fields[kv.Key] = kv.Value;
-                    changed = true;
-                }
-        }
-
-        if (!changed) return p;
+        if (!ProfileRepair.TopUp(p, dict, src)) return p;
         try { _mappings.Save(p); } catch { /* 存不下也不影响本次使用 */ }
         return p;
     }
