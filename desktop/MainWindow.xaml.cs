@@ -700,10 +700,25 @@ public partial class MainWindow : Window
 
             if (useAi)
             {
-                var ai = await DictAiMapper.MapAsync(src, dict.Tables, ruleProfile);
-                profile = ai.Profile ?? ruleProfile;
-                fromAi = ai.FromAi;
-                notes.AddRange(ai.Notes);
+                // 本地模型是按 token 一个一个吐的，等十几秒很正常。
+                // 不显示秒数的话，界面看起来就像卡死了，用户会以为程序挂了。
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+                timer.Tick += (_, _) =>
+                    MetaText.Text = $"正在让本地模型判断（已 {sw.Elapsed.TotalSeconds:F0} 秒，CPU 上跑会慢一点）…";
+                timer.Start();
+                try
+                {
+                    var ai = await DictAiMapper.MapAsync(src, dict.Tables, ruleProfile);
+                    profile = ai.Profile ?? ruleProfile;
+                    fromAi = ai.FromAi;
+                    notes.AddRange(ai.Notes);
+                }
+                finally
+                {
+                    timer.Stop();
+                    MetaText.Text = $"识别完成，用时 {sw.Elapsed.TotalSeconds:F1} 秒";
+                }
             }
 
             var old = _mappings.All().FirstOrDefault(p => p.SourceId == src.Id);

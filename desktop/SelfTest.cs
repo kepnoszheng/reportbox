@@ -81,7 +81,10 @@ public static class SelfTest
         var log = new StringBuilder();
         try
         {
-            var text = File.ReadAllText(path, Encoding.UTF8);
+            // .txt 直接读；.doc/.docx/.xlsx 之类先走字典抽取，跟界面上导入是同一条路
+            var text = Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase)
+                ? File.ReadAllText(path, Encoding.UTF8)
+                : DictFileText.Extract(path, out var kind);
             var parsed = DictParser.ParseDetailed(text);
             log.AppendLine($"字典: {parsed.Tables.Count} 张表 / {parsed.ColumnCount} 个字段");
             foreach (var w in parsed.Warnings) log.AppendLine("  提醒: " + w);
@@ -98,7 +101,8 @@ public static class SelfTest
             var ai = DictAiMapper.MapAsync(src, parsed.Tables, rule).GetAwaiter().GetResult();
             sw.Stop();
 
-            log.AppendLine($"模型返回: {sw.Elapsed.TotalSeconds:F1} 秒，走的是模型={ai.FromAi}");
+            log.AppendLine($"模型返回: {sw.Elapsed.TotalSeconds:F1} 秒，走的是模型={ai.FromAi}" +
+                           (AiService.LastUsage.Length > 0 ? $"（{AiService.LastUsage}）" : ""));
             foreach (var n in ai.Notes) log.AppendLine("  · " + n);
 
             var profile = ai.Profile ?? rule;
@@ -282,10 +286,29 @@ public static class SelfTest
             L($"数据源: {src.Name} / {src.Provider} / {src.MaskedConnection}");
 
             var schema = new SchemaReader();
-            var profile = mappings.All().FirstOrDefault(p => p.SourceId == src.Id);
+            var stale = mappings.All().FirstOrDefault(p => p.SourceId == src.Id);
+            var profile = stale;
+
+            // 存着的映射可能是拿别的字典认出来的（表根本不在这个库里），
+            // 那 SQL 一定跑不通。先核一遍表还在不在，不在就重新认。
+            if (profile != null)
+            {
+                var live = schema.Tables(src).Select(t => t.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var gone = profile.Entities
+                    .Where(e => !string.IsNullOrWhiteSpace(e.Table) && !live.Contains(e.Table))
+                    .Select(e => e.Table).Distinct().ToList();
+                if (gone.Count > 0)
+                {
+                    L($"存着的映射指向了库里没有的表（{string.Join("、", gone)}），重新按库结构识别");
+                    profile = null;
+                }
+            }
+
             if (profile == null)
             {
                 profile = ProfileGuesser.Guess(src, schema, src.Name + " 库结构", "profile-" + src.Id);
+                // 旧的那条还在库里，留着它的 Id/Code 覆盖上去，别新插一条
+                if (stale != null) { profile.Id = stale.Id; profile.Code = stale.Code; }
                 mappings.Save(profile);
                 L("库结构: 自动识别完成");
             }

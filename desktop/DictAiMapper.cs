@@ -24,8 +24,11 @@ public static class DictAiMapper
         public bool FromAi { get; set; }
     }
 
-    /// <summary>一次最多把几张表喂给模型。7B 级别再多就记不住了。</summary>
-    private const int MaxTables = 8;
+    /// <summary>一次最多把几张表喂给模型。表越多提示词越长，CPU 上读一遍就要几十秒。</summary>
+    private const int MaxTables = 3;
+
+    /// <summary>每张表最多列多少列。139 列的表全列出来，光读提示词就一分钟。</summary>
+    private const int MaxColsPerTable = 16;
 
     public static async Task<Result> MapAsync(DataSourceDef src, List<DictTable> dict,
         MappingProfile? baseProfile, CancellationToken ct = default)
@@ -46,15 +49,27 @@ public static class DictAiMapper
             return res;
         }
 
+        // 规则已经认出来的字段不再喂给模型：模型是逐字往外蹦的，让它少说就快得多。
+        // 在 CPU 上跑 7B，输出 300 个 token 要一分多钟，输出 50 个只要十几秒。
+        var todo = MissingFields(baseProfile);
+        if (todo.Count == 0)
+        {
+            res.Profile = baseProfile;
+            res.Notes.Add("规则识别已经把要用的字段全对上了，没让模型再算一遍。");
+            return res;
+        }
+
         try
         {
-            var system = BuildSystemPrompt(src, picked);
-            var user = "请输出 JSON。";
-            var raw = await AiService.ChatTextAsync(system, user, ct);
+            var system = BuildSystemPrompt(src, picked, dict, todo, baseProfile);
+            var aiTables = OrderByEntityTables(picked, dict, baseProfile, todo.Keys).Select(t => t.Name).ToList();
+            var user = "只输出 JSON。";
+            var raw = await AiService.ChatTextAsync(system, user, ct, jsonMode: true);
             var applied = ApplyJson(raw, picked, baseProfile, res.Notes);
             res.Profile = applied;
             res.FromAi = true;
-            res.Notes.Insert(0, $"模型看过 {picked.Count} 张候选表：{string.Join("、", picked.Select(t => t.Name))}");
+            res.Notes.Insert(0, $"模型只看了要补字段的那几张表（{string.Join("、", aiTables)}）" +
+                                $"；要它判断的只有 {todo.Count} 个字段");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -104,38 +119,108 @@ public static class DictAiMapper
 
     // ── 提示词 ────────────────────────────────────────────────────────────
 
-    private static string BuildSystemPrompt(DataSourceDef src, List<DictTable> tables)
+    /// <summary>
+    /// 规则还没认出来的字段（按实体分组）。这些才值得问模型。
+    /// 派生字段（阳性标记、时长、月份）不问 —— 它们是表达式，模型只能瞎猜。
+    /// </summary>
+    private static Dictionary<string, List<LogicalField>> MissingFields(MappingProfile? baseProfile)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine("你是医院 RIS（放射信息系统）的数据字典分析员。任务：把标准字段对应到物理表的列上。");
-        sb.AppendLine($"数据库类型：{DbProviders.Label(src.Provider)}");
-        sb.AppendLine();
-        sb.AppendLine("【标准字段】（只能从这里选，entity / field 原样照抄）");
-
+        var todo = new Dictionary<string, List<LogicalField>>();
         foreach (var e in LogicalModel.Entities)
         {
-            sb.AppendLine($"· {e.Key} = {e.Label}");
-            foreach (var f in e.Fields.Where(x => !x.Derived))
-                sb.AppendLine($"    {f.Key} = {f.Label}（{string.Join("/", f.Synonyms.Take(4))}）");
+            var em = baseProfile?.Entity(e.Key);
+            var miss = e.Fields
+                .Where(f => !f.Derived)
+                .Where(f => string.IsNullOrWhiteSpace(em?.Fields.GetValueOrDefault(f.Key)))
+                .ToList();
+            if (miss.Count > 0) todo[e.Key] = miss;
+        }
+        return todo;
+    }
+
+    private static string BuildSystemPrompt(DataSourceDef src, List<DictTable> picked, List<DictTable> dict,
+        Dictionary<string, List<LogicalField>> todo, MappingProfile? baseProfile)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("把标准字段对到 RIS 数据库的物理列上。只输出 JSON。");
+        sb.AppendLine();
+        sb.AppendLine("【要判断的字段】");
+        foreach (var (entity, fields) in todo)
+        {
+            var def = LogicalModel.Get(entity);
+            sb.AppendLine($"· {entity}={def?.Label}｜表：{baseProfile?.Entity(entity)?.Table ?? "从下面挑"}");
+            foreach (var f in fields)
+                sb.AppendLine($"    {f.Key}={f.Label}" + (f.Synonyms.Length > 0 ? $"（常叫 {f.Synonyms[0]}）" : ""));
         }
 
         sb.AppendLine();
-        sb.AppendLine("【候选物理表】");
+        sb.AppendLine("【候选列】（只能从这里挑，一字不差）");
+        var used = UsedColumns(baseProfile);
+        var tables = OrderByEntityTables(picked, dict, baseProfile, todo.Keys);
         foreach (var t in tables)
         {
             sb.AppendLine($"表 {t.Name}" + (t.Comment.Length > 0 ? $"（{t.Comment}）" : "") + "：");
-            foreach (var c in t.Columns)
-                sb.AppendLine($"    {c.Name} {c.Type}" + (c.Comment.Length > 0 ? $"  // {c.Comment}" : ""));
+            var ordered = t.Columns
+                .OrderBy(c => used.Contains(t.Name + "." + c.Name) ? 1 : 0)
+                .ThenByDescending(c => c.Comment.Length > 0)
+                .ToList();
+            int shown = 0;
+            foreach (var c in ordered)
+            {
+                // 没被占用、且带中文备注的列最可能是答案；这些列才是值得模型读的
+                sb.AppendLine($"    {c.Name}" + (c.Comment.Length > 0 ? $" // {c.Comment}" : ""));
+                if (++shown >= MaxColsPerTable) { sb.AppendLine("    …（其余省略）"); break; }
+            }
         }
 
         sb.AppendLine();
-        sb.AppendLine("【输出要求】");
-        sb.AppendLine("只输出 JSON，不要 markdown，不要解释：");
-        sb.AppendLine("""{"entities":[{"entity":"report","table":"物理表名","fields":{"逻辑字段key":"物理列名"}}]}""");
-        sb.AppendLine("1. table 和 fields 里的列名必须原样来自上面候选表，不许编。");
-        sb.AppendLine("2. 中文备注是最可靠的依据，其次看列名。对不准的字段直接不写，别硬凑。");
-        sb.AppendLine("3. 一个逻辑实体只映射一张表。");
+        sb.AppendLine("""格式：{"entities":[{"entity":"report","table":"表名","fields":{"字段key":"列名"}}]}""");
+        sb.AppendLine("key 只能用上面列出的；列名必须抄自候选列；拿不准不写（错比空糟）。");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// 只把"还缺字段的那几个实体自己的表"交给模型 —— 缺的字段十有八九就在本表里。
+    /// 提示词长度直接等于等待时间（CPU 上 7B 读 2000 个 token 要一分钟），
+    /// 所以宁可少给表，也不能把 129 张表的列都塞进去。
+    /// 实体还没有主表时才退回候选表。
+    /// </summary>
+    private static List<DictTable> OrderByEntityTables(List<DictTable> picked, List<DictTable> dict,
+        MappingProfile? p, IEnumerable<string> todoEntities)
+    {
+        var owned = new List<DictTable>();
+        foreach (var key in todoEntities)
+        {
+            var name = p?.Entity(key)?.Table;
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            // 在整本字典里按名字找：本表可能压根没进候选表（比如 EXAM_BG 打分不够高），
+            // 但它正是缺字段的那张表，不给模型看就等于让它瞎猜。
+            var t = dict.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (t != null && owned.All(o => o.Name != t.Name)) owned.Add(t);
+        }
+
+        if (owned.Count > 0) return owned.Take(MaxTables).ToList();
+
+        var names = new HashSet<string>(
+            (p?.Entities ?? new List<EntityMapping>())
+                .Select(e => e.Table).Where(s => !string.IsNullOrWhiteSpace(s)),
+            StringComparer.OrdinalIgnoreCase);
+
+        return picked
+            .OrderBy(t => names.Contains(t.Name) ? 0 : 1)
+            .Take(MaxTables)
+            .ToList();
+    }
+
+    private static HashSet<string> UsedColumns(MappingProfile? p)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (p == null) return set;
+        foreach (var em in p.Entities)
+            foreach (var v in em.Fields.Values)
+                if (v.StartsWith("{{t}}.", StringComparison.Ordinal))
+                    set.Add(em.Table + "." + v["{{t}}.".Length..]);
+        return set;
     }
 
     // ── 解析模型返回的 JSON，并逐条校验它有没有瞎编 ──────────────────────────
@@ -174,7 +259,7 @@ public static class DictAiMapper
             return profile;
         }
 
-        int applied = 0, dropped = 0, lowConf = 0;
+        int applied = 0, dropped = 0, lowConf = 0, keptByRule = 0;
         foreach (var (entityKey, tableName, fields) in items)
         {
             var def = LogicalModel.Get(entityKey);
@@ -204,6 +289,10 @@ public static class DictAiMapper
                 var real = table.Columns.FirstOrDefault(c => string.Equals(c.Name, col, StringComparison.OrdinalIgnoreCase));
                 if (f == null || real == null) { dropped++; continue; }
 
+                // 规则已经认准的字段，不让模型改 —— 模型只负责补规则没认出来的窟窿
+                if (!string.IsNullOrWhiteSpace(baseProfile?.Entity(def.Key)?.Fields.GetValueOrDefault(f.Key)))
+                { keptByRule++; continue; }
+
                 // 派生字段（阳性标记/时长/月份）不能直接指一列，那样 SUM 出来是错的，只能由代码生成表达式
                 if (f.Derived) { lowConf++; continue; }
 
@@ -215,9 +304,17 @@ public static class DictAiMapper
             }
         }
 
-        notes.Add($"模型给出 {applied} 条字段对照" +
+        notes.Add($"模型给出 {applied} 条新对照" +
+                  (keptByRule > 0 ? $"，{keptByRule} 条规则已经对了没让它改" : "") +
                   (dropped > 0 ? $"，丢弃 {dropped} 条（表或列不在字典里）" : "") +
                   (lowConf > 0 ? $"，另有 {lowConf} 条因备注对不上没采纳" : "") + "。");
+
+        if (applied == 0)
+        {
+            var brief = raw.Replace("\r", " ").Replace("\n", " ").Trim();
+            if (brief.Length > 300) brief = brief[..300] + "…";
+            notes.Add("模型这次一条也没补上，原话：" + brief);
+        }
 
         Cleanup(profile, baseProfile, candidates, notes);
         return profile;

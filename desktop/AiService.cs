@@ -76,8 +76,10 @@ public class AiService
     }
 
     /// <summary>对外暴露的通用调用：给「用模型读字典」这类任务复用。</summary>
-    public static Task<string> ChatTextAsync(string system, string user, CancellationToken ct = default)
-        => Chat(system, user, ct);
+    /// <param name="jsonMode">要求模型只吐 JSON（字典识别用）。生成 SQL 时不能开，否则会包一层 JSON 被安全校验打死。</param>
+    public static Task<string> ChatTextAsync(string system, string user, CancellationToken ct = default,
+        bool jsonMode = false)
+        => Chat(system, user, ct, jsonMode);
 
     /// <summary>
     /// 后台预热：程序一打开就把本地模型加载进内存，并让它别 5 分钟就卸载。
@@ -110,21 +112,38 @@ public class AiService
         catch { /* 预热失败不影响正常使用，真出错时正式调用会报出来 */ }
     }
 
-    private static async Task<string> Chat(string system, string user, CancellationToken ct)
+    private static async Task<string> Chat(string system, string user, CancellationToken ct, bool jsonMode = false)
     {
         var s = AppEnv.Ai;
         await EnsureLocalServerAsync(s.BaseUrl, ct);
 
-        var body = new
-        {
-            model = s.Model,
-            temperature = 0,
-            messages = new object[]
+        object Body(bool json) => json
+            ? new
             {
-                new { role = "system", content = system },
-                new { role = "user", content = user }
+                model = s.Model,
+                temperature = 0,
+                max_tokens = 600,
+                response_format = new { type = "json_object" },
+                messages = new object[]
+                {
+                    new { role = "system", content = system },
+                    new { role = "user", content = user }
+                }
             }
-        };
+            : (object)new
+            {
+                model = s.Model,
+                temperature = 0,
+                // 生成 SQL 是逐字往外写，也要限个长度，免得跑飞了等一分钟
+                max_tokens = 1200,
+                messages = new object[]
+                {
+                    new { role = "system", content = system },
+                    new { role = "user", content = user }
+                }
+            };
+
+        var body = Body(jsonMode);
 
         using var req = new HttpRequestMessage(HttpMethod.Post, s.BaseUrl.TrimEnd('/') + "/chat/completions");
         if (!string.IsNullOrWhiteSpace(s.ApiKey))
@@ -142,9 +161,25 @@ public class AiService
             .GetProperty("message")
             .GetProperty("content")
             .GetString();
+
+        // 记一下用量：本地模型慢，出问题时得知道是"读得多"还是"写得多"
+        try
+        {
+            if (doc.RootElement.TryGetProperty("usage", out var u))
+            {
+                var pin = u.TryGetProperty("prompt_tokens", out var p1) ? p1.GetInt32() : 0;
+                var pout = u.TryGetProperty("completion_tokens", out var p2) ? p2.GetInt32() : 0;
+                LastUsage = $"输入 {pin} / 输出 {pout} token";
+            }
+        }
+        catch { }
+
         if (string.IsNullOrWhiteSpace(content)) throw new BusinessException("模型返回了空内容");
         return content!;
     }
+
+    /// <summary>最近一次调用的 token 用量，给日志和自检用。</summary>
+    public static string LastUsage { get; private set; } = "";
 
     /// <summary>
     /// BaseUrl 指向本机 ollama 时，先看看服务在不在；不在就自己拉起来。
@@ -242,6 +277,10 @@ public class AiService
         var m = Regex.Match(s, "```(?:sql|SQL)?\\s*([\\s\\S]*?)```");
         if (m.Success) s = m.Groups[1].Value.Trim();
         s = Regex.Replace(s, "^\\s*(SQL|sql)\\s*[:：]", "");
+        // 模型常常先写一句"好的，下面是 SQL："，那句人话会让安全校验直接判死，
+        // 看起来就像模型没干活。从第一个 SELECT / WITH 开始截。
+        var start = Regex.Match(s, @"(?im)^\s*(select|with)\b");
+        if (start.Success && start.Index > 0) s = s[start.Index..];
         s = s.TrimEnd().TrimEnd(';');
         return s;
     }
